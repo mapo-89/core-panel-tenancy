@@ -12,6 +12,8 @@ use CorePanel\Contracts\SystemUpdateSettingsAccess;
 use CorePanel\Http\Controllers\Administration\AdministrationController;
 use CorePanel\Http\Controllers\Administration\DatabaseBackupController;
 use CorePanel\Support\Migrations\MigrationPathResolver;
+use CorePanel\Support\Notifications\PendingNotificationRecovery;
+use CorePanel\Support\Settings\SettingsIndexRoute;
 use CorePanelTenancy\Console\ConvertMySqlDatetimesCommand;
 use CorePanelTenancy\Console\ConvertTimestampsToTimestamptzCommand;
 use CorePanelTenancy\Console\InstallTenancyCommand;
@@ -27,8 +29,10 @@ use CorePanelTenancy\Support\Administration\DatabaseBackups\TenancyDatabaseBacku
 use CorePanelTenancy\Support\Administration\SystemUpdates\CentralSystemUpdateSettingsAccess;
 use CorePanelTenancy\Support\Horizon\TenantAwareHorizonAccess;
 use CorePanelTenancy\Support\Media\TenantAwareUrlGenerator;
+use CorePanelTenancy\Support\Notifications\TenantPendingNotificationRecovery;
 use CorePanelTenancy\Support\Presence\TenantAwarePresenceCacheKeyResolver;
 use CorePanelTenancy\Support\Settings\TenantAwareSettingsLogoUrlGenerator;
+use CorePanelTenancy\Support\Settings\TenantSettingsIndexRoute;
 use CorePanelTenancy\Support\Tenancy\TenantSwitcher;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Gate;
@@ -49,6 +53,8 @@ final class CorePanelTenancyServiceProvider extends ServiceProvider
         $this->mergeFortifyMiddlewareConfig();
         $this->configureMediaLibraryForTenancy();
         $this->bindTenancyDatabaseBackups();
+        $this->app->bind(PendingNotificationRecovery::class, TenantPendingNotificationRecovery::class);
+        $this->app->bind(SettingsIndexRoute::class, TenantSettingsIndexRoute::class);
         $this->app->bind(SystemUpdateSettingsAccess::class, CentralSystemUpdateSettingsAccess::class);
         $this->app->bind(SettingsLogoUrlGenerator::class, TenantAwareSettingsLogoUrlGenerator::class);
         $this->app->bind(PresenceCacheKeyResolver::class, TenantAwarePresenceCacheKeyResolver::class);

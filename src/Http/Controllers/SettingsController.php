@@ -9,9 +9,12 @@ use CorePanel\Domain\Setting\Actions\GetSettingsGroupAction;
 use CorePanel\Domain\Setting\Actions\UpdateSettingsGroupAction;
 use CorePanel\Http\Requests\UpdateSettingsRequest;
 use CorePanel\Http\Requests\UpdateStyleSettingsRequest;
+use CorePanel\Models\NotificationDelivery;
 use CorePanel\Support\ActivityLog\ActivityLogService;
 use CorePanel\Support\Api\ApiTokenAbilityOptions;
 use CorePanel\Support\Config\CorePanelConfig;
+use CorePanel\Support\Mail\MailServerSettings;
+use CorePanel\Support\Notifications\NotificationSettings;
 use CorePanel\Support\Settings\SettingsSchema;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -37,6 +40,10 @@ final class SettingsController extends Controller
             'apiTokenManager' => $this->apiTokenManagerPayload($request),
             'currentGroup' => (string) $request->query('tab', 'general'),
             'groups' => $this->groupsPayload($request),
+            'mailServerSettings' => app(MailServerSettings::class)->payload(),
+            'mailTestRecipient' => $request->user()->getAttribute('email'),
+            'notificationSettings' => app(NotificationSettings::class)->payload(),
+            'notificationDeliveries' => NotificationDelivery::query()->latest()->limit(10)->get(['id', 'channel', 'status', 'last_error', 'created_at', 'sent_at']),
         ]);
     }
 
@@ -153,6 +160,8 @@ final class SettingsController extends Controller
                 'label' => (string) __('page-settings.tab_api'),
             ];
         }
+
+        $groups[] = ['description' => __('core-panel::notifications.description'), 'fields' => [], 'key' => 'notifications', 'label' => __('core-panel::notifications.title')];
 
         return $groups;
     }
