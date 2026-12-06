@@ -20,9 +20,8 @@ final class TenantPendingNotificationRecovery extends PendingNotificationRecover
             return parent::recover();
         }
 
-        $successful = true;
         try {
-            parent::recover();
+            $successful = parent::recover();
         } catch (Throwable $exception) {
             report($exception);
             $successful = false;
@@ -37,7 +36,9 @@ final class TenantPendingNotificationRecovery extends PendingNotificationRecover
         foreach ($model::query()->lazyById(100) as $tenant) {
             try {
                 $this->tenancy->initialize($tenant);
-                parent::recover();
+                if (! parent::recover()) {
+                    $successful = false;
+                }
             } catch (Throwable $exception) {
                 report($exception);
                 $successful = false;
