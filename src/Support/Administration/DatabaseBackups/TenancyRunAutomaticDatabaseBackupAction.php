@@ -56,6 +56,15 @@ final readonly class TenancyRunAutomaticDatabaseBackupAction
 
             $backup = $this->backups->create('automatic', $scope);
 
+            if ($backup instanceof TenancyDatabaseBackupFile && $backup->failedTenantsCount > 0) {
+                Log::warning('Automatic tenancy database backup incomplete.', [
+                    'name' => $backup->name,
+                    'failed_tenants' => $backup->failedTenantsCount,
+                ]);
+
+                return ['message' => $backup->name, 'status' => 'partial'];
+            }
+
             Cache::put($slotKey, $backup->name, now()->addDays(8));
 
             Log::info('Automatic tenancy database backup created.', [

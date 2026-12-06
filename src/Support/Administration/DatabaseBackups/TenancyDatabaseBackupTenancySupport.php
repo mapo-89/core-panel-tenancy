@@ -58,7 +58,7 @@ final class TenancyDatabaseBackupTenancySupport
         try {
             return $query->with('domains')->orderBy($query->getModel()->getKeyName())->get();
         } catch (Throwable) {
-            return $query->orderBy($query->getModel()->getKeyName())->get();
+            return $tenantModel::query()->orderBy($query->getModel()->getKeyName())->get();
         }
     }
 

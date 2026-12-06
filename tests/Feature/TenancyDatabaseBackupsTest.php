@@ -2,12 +2,14 @@
 
 declare(strict_types=1);
 
+use CorePanel\Contracts\DatabaseBackupCloudUploader;
 use CorePanel\Contracts\SystemUpdateSettingsAccess;
 use CorePanel\Http\Controllers\Administration\AdministrationController;
 use CorePanel\Http\Middleware\CheckPermission;
 use CorePanel\Http\Middleware\EnsureCorePanelEmailIsVerified;
 use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupEncryptor;
 use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupRestoreStatus;
+use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupService;
 use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupSettings;
 use CorePanel\Support\Administration\SystemUpdates\ApplicationHealthUrl;
 use CorePanel\Tests\FakeUser;
@@ -16,6 +18,7 @@ use CorePanelTenancy\Support\Administration\DatabaseBackups\TenancyDatabaseBacku
 use CorePanelTenancy\Support\Administration\DatabaseBackups\TenancyDatabaseBackupRestoreService;
 use CorePanelTenancy\Support\Administration\DatabaseBackups\TenancyDatabaseBackupService;
 use CorePanelTenancy\Support\Administration\DatabaseBackups\TenancyDatabaseBackupSettings;
+use CorePanelTenancy\Support\Administration\DatabaseBackups\TenancyRunAutomaticDatabaseBackupAction;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Configuration\ApplicationBuilder;
@@ -668,4 +671,138 @@ it('accepts full backup set restores without table selection', function (): void
         ->assertJsonPath('message', __('database_backups.restore_started'));
 
     File::deleteDirectory($archiveDirectory);
+});
+
+it('retains a complete backup when a newer automatic set is incomplete', function (): void {
+    config([
+        'tenancy.database.central_connection' => 'pgsql',
+        'database.connections.pgsql' => ['driver' => 'pgsql', 'database' => 'backup-test', 'host' => 'localhost', 'username' => 'test'],
+        'core-panel.administration.database_backups.retention.count' => 1,
+        'core-panel.administration.database_backups.retention.mode' => 'count',
+        'core-panel.administration.database_backups.automatic.enabled' => true,
+        'core-panel.administration.database_backups.automatic.system_time' => '02:00',
+        'core-panel.administration.database_backups.automatic.timezone' => 'UTC',
+    ]);
+    TestBackupTenant::query()->create(['id' => 'alpha']);
+    $dumpCount = 0;
+    Process::fake(function (PendingProcess $process) use (&$dumpCount) {
+        if (in_array('pg_dump', (array) $process->command, true) && ++$dumpCount === 4) {
+            return Process::result(errorOutput: 'Tenant database unavailable', exitCode: 1);
+        }
+        foreach ((array) $process->command as $argument) {
+            if (is_string($argument) && str_starts_with($argument, '--file=')) {
+                File::put(substr($argument, 7), 'backup fixture');
+            }
+        }
+
+        return Process::result();
+    });
+
+    Carbon::setTestNow('2026-12-01 01:59:00 UTC');
+    $service = app(TenancyDatabaseBackupService::class);
+    $complete = $service->create('manual', 'full_set');
+    $zip = new ZipArchive;
+    expect($zip->open($complete->path))->toBeTrue();
+    $manifest = json_decode($zip->getFromName('manifest.json'), true, flags: JSON_THROW_ON_ERROR);
+    expect($zip->locateName('central.sql'))->not->toBeFalse()
+        ->and($zip->locateName($manifest['tenants'][0]['sql_file']))->not->toBeFalse();
+    $zip->close();
+    Carbon::setTestNow('2026-12-01 02:00:00 UTC');
+    $result = app(TenancyRunAutomaticDatabaseBackupAction::class)->execute();
+
+    expect($result['status'])->toBe('partial')
+        ->and($service->list())->toHaveCount(2)
+        ->and(File::exists($complete->path))->toBeTrue();
+    $partial = $service->find($result['message']);
+    expect($partial->failedTenantsCount)->toBe(1)
+        ->and($partial->restoreScopes)->not->toContain('full_set');
+    expect(fn () => app(TenancyDatabaseBackupRestoreService::class)->restore($partial->name, 'full_set'))
+        ->toThrow(RuntimeException::class, 'An incomplete backup set cannot be restored as a full set.');
+});
+
+it('streams completed tenancy backup sets to the configured cloud uploader', function (): void {
+    config([
+        'tenancy.database.central_connection' => 'pgsql',
+        'database.connections.pgsql' => ['driver' => 'pgsql', 'database' => 'backup-test', 'host' => 'localhost', 'username' => 'test'],
+    ]);
+    Process::fake(function (PendingProcess $process) {
+        foreach ((array) $process->command as $argument) {
+            if (is_string($argument) && str_starts_with($argument, '--file=')) {
+                File::put(substr($argument, 7), 'backup fixture');
+            }
+        }
+
+        return Process::result();
+    });
+    $uploader = new class implements DatabaseBackupCloudUploader
+    {
+        public ?string $name = null;
+
+        public ?string $contents = null;
+
+        public function status(): array
+        {
+            return ['available' => true, 'connected' => true, 'enabled' => true, 'missing_scopes' => false, 'path' => '', 'provider_email' => null];
+        }
+
+        public function upload($stream, string $name): bool
+        {
+            $this->name = $name;
+            $this->contents = stream_get_contents($stream);
+
+            return true;
+        }
+    };
+    app()->instance(DatabaseBackupCloudUploader::class, $uploader);
+    $backup = app(TenancyDatabaseBackupService::class)->create('manual', 'full_set');
+
+    expect($uploader->name)->toBe($backup->name)
+        ->and($uploader->contents)->toBe(File::get($backup->path))
+        ->and($backup->storageLocations)->toBe(['local', 'cloud']);
+    $service = app(TenancyDatabaseBackupService::class);
+    expect($service->list()->sole()->storageLocations)->toBe(['local', 'cloud'])
+        ->and($service->find($backup->name)->storageLocations)->toBe(['local', 'cloud']);
+    $service->delete($backup->name);
+    expect(File::exists($backup->path.'.cloud.json'))->toBeFalse();
+});
+
+it('expires old partial archives after a successful full backup resumes', function (): void {
+    config([
+        'tenancy.database.central_connection' => 'pgsql',
+        'database.connections.pgsql' => ['driver' => 'pgsql', 'database' => 'backup-test', 'host' => 'localhost', 'username' => 'test'],
+        'core-panel.administration.database_backups.retention.mode' => 'days',
+        'core-panel.administration.database_backups.retention.days' => 1,
+    ]);
+    Carbon::setTestNow('2026-12-03 02:00:00 UTC');
+    $oldPartial = $this->backupPath.'/older-partial.zip';
+    $zip = new ZipArchive;
+    $zip->open($oldPartial, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    $zip->addFromString('manifest.json', json_encode([
+        'kind' => 'set', 'created_at' => now()->subDays(2)->toIso8601String(),
+        'failed_tenants' => [['id' => 'alpha']], 'tenants' => [],
+    ], JSON_THROW_ON_ERROR));
+    $zip->addFromString('central.dump', 'central backup fixture');
+    $zip->close();
+    Process::fake(function (PendingProcess $process) {
+        foreach ((array) $process->command as $argument) {
+            if (is_string($argument) && str_starts_with($argument, '--file=')) {
+                File::put(substr($argument, 7), 'backup fixture');
+            }
+        }
+
+        return Process::result();
+    });
+
+    $service = app(TenancyDatabaseBackupService::class);
+    $complete = $service->create('automatic', 'full_set');
+    expect(File::exists($complete->path))->toBeTrue()
+        ->and(File::exists($oldPartial))->toBeFalse();
+});
+
+it('allocates unique backup names even with a fixed clock', function (): void {
+    Carbon::setTestNow('2026-12-03 02:00:00 UTC');
+    $sets = app(TenancyDatabaseBackupService::class);
+    $core = app(DatabaseBackupService::class);
+    expect($sets->makeSetName())->not->toBe($sets->makeSetName())
+        ->and($core->makeName())->not->toBe($core->makeName());
 });

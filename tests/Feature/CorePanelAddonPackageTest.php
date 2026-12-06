@@ -545,8 +545,9 @@ it('includes SQL exports for every database in tenancy backup sets', function ()
 
     expect($backupService)->toContain("'sql_file' => 'central.sql'")
         ->and($backupService)->toContain("str_replace('.dump', '.sql', \$relativePath)")
-        ->and($backupService)->toContain("\$zip->addFile(\$workspace.'/central.sql', 'central.sql');")
-        ->and($backupService)->toContain("\$zip->addFile(\$workspace.'/'.\$tenantEntry['sql_file'], \$tenantEntry['sql_file']);")
+        ->and($backupService)->toContain("\$entries = ['manifest.json', 'central.dump', 'central.sql'];")
+        ->and($backupService)->toContain("\$entries[] = \$tenantEntry['sql_file'];")
+        ->and($backupService)->toContain("if (! \$zip->addFile(\$workspace.'/'.\$entry, \$entry))")
         ->and($backupService)->toContain("'pg_restore'")
         ->and($backupService)->toContain("'sqlite3'");
 });

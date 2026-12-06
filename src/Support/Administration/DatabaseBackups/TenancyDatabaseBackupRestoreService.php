@@ -80,6 +80,10 @@ final readonly class TenancyDatabaseBackupRestoreService
     {
         $descriptor = $this->backups->find($backup);
 
+        if ($descriptor instanceof TenancyDatabaseBackupFile && $descriptor->kind === 'set' && $mode === 'full_set' && $descriptor->failedTenantsCount > 0) {
+            throw new RuntimeException('An incomplete backup set cannot be restored as a full set.');
+        }
+
         if (! $descriptor instanceof TenancyDatabaseBackupFile || $descriptor->kind !== 'set') {
             $this->coreRestoreService->restore($backup, $mode, $tables);
 

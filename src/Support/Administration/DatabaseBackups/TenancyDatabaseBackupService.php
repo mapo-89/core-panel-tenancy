@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace CorePanelTenancy\Support\Administration\DatabaseBackups;
 
+use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupCloudBackupService;
 use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupEncryptor;
 use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupFile;
 use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupService;
 use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupSettings;
+use CorePanel\Support\Administration\DatabaseBackups\DatabaseBackupStorageLocations;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -27,6 +29,7 @@ final class TenancyDatabaseBackupService
         private readonly DatabaseBackupSettings $coreSettings,
         private readonly TenancyDatabaseBackupTenancySupport $tenancy,
         private readonly DatabaseBackupService $coreBackups,
+        private readonly DatabaseBackupCloudBackupService $cloudBackups,
     ) {}
 
     public function enabled(): bool
@@ -45,7 +48,9 @@ final class TenancyDatabaseBackupService
 
         if (File::isFile($path)) {
             Cache::forget($this->manifestCacheKey($path));
-            File::delete($path);
+            if (File::delete($path)) {
+                DatabaseBackupStorageLocations::forget($path);
+            }
         }
     }
 
@@ -120,7 +125,7 @@ final class TenancyDatabaseBackupService
             }
 
             $backup = $this->fileFromPath($targetPath);
-            $this->enforceRetention();
+            $this->enforceRetention($backup);
 
             return $backup;
         } catch (Throwable $throwable) {
@@ -149,7 +154,7 @@ final class TenancyDatabaseBackupService
             '-',
             (string) config('database.connections.'.$this->tenancy->centralConnectionName().'.database', 'database'),
         );
-        $timestamp = now()->format('Y-m-d_H-i-s');
+        $timestamp = now()->format('Y-m-d_H-i-s_u').'-'.bin2hex(random_bytes(8));
         $normalizedSuffix = trim((string) preg_replace('/[^A-Za-z0-9_.-]+/', '-', $suffix), '-');
 
         return "{$database}-{$timestamp}-{$normalizedSuffix}.zip";
@@ -315,16 +320,23 @@ final class TenancyDatabaseBackupService
                 throw new RuntimeException('Database backup archive could not be created.');
             }
 
-            $zip->addFile($workspace.'/manifest.json', 'manifest.json');
-            $zip->addFile($workspace.'/central.dump', 'central.dump');
-            $zip->addFile($workspace.'/central.sql', 'central.sql');
-
+            $entries = ['manifest.json', 'central.dump', 'central.sql'];
             foreach ($manifest['tenants'] as $tenantEntry) {
-                $zip->addFile($workspace.'/'.$tenantEntry['file'], $tenantEntry['file']);
-                $zip->addFile($workspace.'/'.$tenantEntry['sql_file'], $tenantEntry['sql_file']);
+                $entries[] = $tenantEntry['file'];
+                $entries[] = $tenantEntry['sql_file'];
             }
 
-            $zip->close();
+            foreach ($entries as $entry) {
+                if (! $zip->addFile($workspace.'/'.$entry, $entry)) {
+                    $zip->close();
+
+                    throw new RuntimeException('Database backup archive entry could not be added.');
+                }
+            }
+
+            if (! $zip->close()) {
+                throw new RuntimeException('Database backup archive could not be finalized.');
+            }
 
             if ($this->coreSettings->encryptionEnabled()) {
                 $this->encryptor->encryptFile($workingArchivePath, $archivePath, $this->coreSettings->encryptionCode());
@@ -332,14 +344,24 @@ final class TenancyDatabaseBackupService
             }
 
             Cache::put($this->manifestCacheKey($archivePath), $manifest, now()->addDay());
-            $this->enforceRetention();
+            $storageLocations = ['local'];
+            try {
+                if ($this->cloudBackups->uploadIfEnabled($archivePath, $archiveName)) {
+                    DatabaseBackupStorageLocations::rememberCloudUpload($archivePath);
+                    $storageLocations[] = 'cloud';
+                }
+            } catch (Throwable $throwable) {
+                report($throwable);
+            }
 
             /** @var TenancyDatabaseBackupFile $backup */
-            $backup = $this->fileFromPath($archivePath);
+            $backup = $this->fileFromPath($archivePath, $storageLocations);
+            $this->enforceRetention($backup);
 
             return $backup;
         } catch (Throwable $throwable) {
             File::delete([$archivePath, $workingArchivePath]);
+            DatabaseBackupStorageLocations::forget($archivePath);
 
             throw $throwable;
         } finally {
@@ -550,7 +572,8 @@ final class TenancyDatabaseBackupService
         }
     }
 
-    private function fileFromPath(string $path): DatabaseBackupFile|TenancyDatabaseBackupFile
+    /** @param list<string>|null $storageLocations */
+    private function fileFromPath(string $path, ?array $storageLocations = null): DatabaseBackupFile|TenancyDatabaseBackupFile
     {
         $name = basename($path);
 
@@ -565,18 +588,20 @@ final class TenancyDatabaseBackupService
                 ->values()
                 ->all();
 
+            $failedTenantsCount = count((array) ($manifest['failed_tenants'] ?? []));
+
             return new TenancyDatabaseBackupFile(
                 name: $name,
                 path: $path,
                 size: File::size($path),
                 createdAt: Carbon::parse((string) ($manifest['created_at'] ?? now()->toIso8601String())),
                 encrypted: str_ends_with($name, '.enc'),
-                storageLocations: ['local'],
+                storageLocations: $storageLocations ?? DatabaseBackupStorageLocations::for($path),
                 kind: 'set',
                 containsTenants: true,
-                failedTenantsCount: count((array) ($manifest['failed_tenants'] ?? [])),
+                failedTenantsCount: $failedTenantsCount,
                 tenantOptions: $tenantOptions,
-                restoreScopes: ['central_only', 'single_tenant', 'full_set'],
+                restoreScopes: $failedTenantsCount > 0 ? ['central_only', 'single_tenant'] : ['central_only', 'single_tenant', 'full_set'],
             );
         }
 
@@ -586,7 +611,7 @@ final class TenancyDatabaseBackupService
             size: File::size($path),
             createdAt: Carbon::createFromTimestamp(File::lastModified($path)),
             encrypted: str_ends_with($name, '.enc'),
-            storageLocations: ['local'],
+            storageLocations: DatabaseBackupStorageLocations::for($path),
         );
     }
 
@@ -620,7 +645,7 @@ final class TenancyDatabaseBackupService
         return $sanitized !== '' ? $sanitized : 'tenant';
     }
 
-    private function enforceRetention(): void
+    private function enforceRetention(DatabaseBackupFile|TenancyDatabaseBackupFile $created): void
     {
         $settings = $this->coreSettings->toArray();
         $retentionMode = $settings['retention_mode'];
@@ -629,8 +654,21 @@ final class TenancyDatabaseBackupService
             return;
         }
 
+        $comparableBackups = $this->list()->filter(static function (DatabaseBackupFile|TenancyDatabaseBackupFile $backup) use ($created, $retentionMode): bool {
+            if ($created instanceof TenancyDatabaseBackupFile) {
+                return $backup instanceof TenancyDatabaseBackupFile
+                    && (($retentionMode === 'days' && $created->failedTenantsCount === 0)
+                        || ($backup->failedTenantsCount > 0) === ($created->failedTenantsCount > 0));
+            }
+
+            return $backup instanceof DatabaseBackupFile;
+        })->values();
+
         if ($retentionMode === 'count') {
-            $backupsToDelete = $this->list()->slice($settings['retention_count'])->pluck('name');
+            $backupsToDelete = $comparableBackups
+                ->reject(fn (DatabaseBackupFile|TenancyDatabaseBackupFile $backup): bool => $backup->name === $created->name)
+                ->values()
+                ->slice(max(0, $settings['retention_count'] - 1))->pluck('name');
 
             foreach ($backupsToDelete as $backupName) {
                 $this->delete($backupName);
@@ -640,7 +678,7 @@ final class TenancyDatabaseBackupService
         }
 
         $cutoff = now()->subDays($settings['retention_days']);
-        $backupsToDelete = $this->list()
+        $backupsToDelete = $comparableBackups
             ->filter(fn (DatabaseBackupFile|TenancyDatabaseBackupFile $backup): bool => $backup->createdAt->lt($cutoff))
             ->pluck('name');
 

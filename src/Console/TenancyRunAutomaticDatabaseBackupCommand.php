@@ -25,6 +25,12 @@ final class TenancyRunAutomaticDatabaseBackupCommand extends Command
             return self::FAILURE;
         }
 
+        if ($result['status'] === 'partial') {
+            $this->components->error("Database backup automation partial: {$result['message']}");
+
+            return self::FAILURE;
+        }
+
         $this->components->info("Database backup automation {$result['status']}: {$result['message']}");
 
         return self::SUCCESS;

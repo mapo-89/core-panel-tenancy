@@ -81,14 +81,14 @@ final class TenancyDatabaseBackupController extends Controller
             $this->logActivity($request, 'database_backups.created', [
                 'name' => $backup->name,
                 'scope' => $scope,
+                'failed_tenants_count' => $backup instanceof TenancyDatabaseBackupFile ? $backup->failedTenantsCount : 0,
             ]);
 
-            return back()->with(
-                'success',
-                $backup instanceof TenancyDatabaseBackupFile && $backup->failedTenantsCount > 0
-                    ? __('database_backups.created')." ({$backup->failedTenantsCount} tenant failures)"
-                    : __('database_backups.created'),
-            );
+            if ($backup instanceof TenancyDatabaseBackupFile && $backup->failedTenantsCount > 0) {
+                return back()->with('error', __('database_backups.partial_created', ['count' => $backup->failedTenantsCount]));
+            }
+
+            return back()->with('success', __('database_backups.created'));
         } catch (Throwable $throwable) {
             report($throwable);
 
@@ -216,7 +216,7 @@ final class TenancyDatabaseBackupController extends Controller
                         $supportsSelectiveRestore ? 'central_tables' : null,
                         'single_tenant',
                         $supportsSelectiveRestore ? 'tenant_tables' : null,
-                        'full_set',
+                        in_array('full_set', $descriptor->restoreScopes, true) ? 'full_set' : null,
                     ]))],
                     'tables' => ['exclude_unless:mode,central_tables,tenant_tables', 'array', 'min:1'],
                     'tables.*' => ['string'],
