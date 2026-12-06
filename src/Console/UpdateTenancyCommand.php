@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace CorePanelTenancy\Console;
 
-use CorePanel\Support\Migrations\HostMigrationRunner;
 use CorePanel\Support\Migrations\ManagedMigrationScaffoldMigrator;
 use CorePanel\Support\PublishesCorePanelAssets;
 use CorePanel\Support\Publishing\CorePanelPublisher;
@@ -13,6 +12,7 @@ use CorePanelTenancy\Support\Install\HandleInertiaRequestsTenancyMerger;
 use CorePanelTenancy\Support\Install\InertiaPageResolverTenancyMerger;
 use CorePanelTenancy\Support\Install\TenancyAdministrationPageMigrator;
 use CorePanelTenancy\Support\Install\TenancyTsConfigMerger;
+use CorePanelTenancy\Support\Install\TenancyUpdateMigrationRunner;
 use CorePanelTenancy\Support\Install\ViteConfigTenancyMerger;
 use Illuminate\Console\Command;
 use Illuminate\Filesystem\Filesystem;
@@ -42,7 +42,7 @@ final class UpdateTenancyCommand extends Command
 
     public function __construct(
         private readonly Filesystem $files,
-        private readonly HostMigrationRunner $migrations,
+        private readonly TenancyUpdateMigrationRunner $migrations,
         private readonly ManagedMigrationScaffoldMigrator $migrationScaffolds,
         private readonly HandleInertiaRequestsTenancyMerger $handleInertiaRequestsTenancyMerger,
         private readonly InertiaPageResolverTenancyMerger $inertiaPageResolverTenancyMerger,
@@ -140,9 +140,15 @@ final class UpdateTenancyCommand extends Command
         $this->viteConfigTenancyMerger->merge($basePath);
 
         if ($basePath === null) {
-            $this->migrations->run($this);
+            $migrationExitCode = $this->migrations->run($this);
+
+            if ($migrationExitCode !== self::SUCCESS) {
+                $this->components->error('Tenant database migrations failed. Resolve the migration error and rerun the update.');
+
+                return $migrationExitCode;
+            }
         } else {
-            $this->components->warn('Skipping automatic migrations for external base-path tenancy updates. Run php artisan migrate in the target application manually.');
+            $this->components->warn('Skipping automatic migrations for external base-path tenancy updates. Run php artisan migrate and php artisan tenants:migrate --force in the target application manually.');
         }
 
         $this->generateWayfinderRoutes();

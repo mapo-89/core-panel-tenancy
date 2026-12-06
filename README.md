@@ -85,7 +85,7 @@ composer update mapo-89/core-panel mapo-89/core-panel-tenancy
 php artisan core-panel:update --force --with-addon-updates
 ```
 
-That path refreshes core and addon assets first and then runs the host application's outstanding migrations once.
+That path refreshes core and addon assets, applies outstanding central migrations, and then runs `tenants:migrate --force` for existing tenant databases. Dry runs and external `--base-path` updates do not migrate databases automatically.
 
 Typical update runbook for an existing installation with the addon:
 

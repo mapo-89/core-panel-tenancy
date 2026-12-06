@@ -12,12 +12,14 @@ use CorePanelTenancy\CorePanelTenancyServiceProvider;
 use CorePanelTenancy\Support\Install\HandleInertiaRequestsTenancyMerger;
 use CorePanelTenancy\Support\Install\InertiaPageResolverTenancyMerger;
 use CorePanelTenancy\Support\Install\TenancyAdministrationPageMigrator;
+use CorePanelTenancy\Support\Install\TenancyUpdateMigrationRunner;
 use CorePanelTenancy\Support\Install\ViteConfigTenancyMerger;
 use CorePanelTenancy\Support\Media\TenantAwareUrlGenerator;
 use CorePanelTenancy\Support\Settings\TenantAwareSettingsLogoUrlGenerator;
 use CorePanelTenancy\Support\Tenancy\CentralImpersonationContext;
 use CorePanelTenancy\Support\Tenancy\TenantSwitcher;
 use CorePanelTenancy\Support\Wayfinder\WayfinderRouteUrlNormalizer;
+use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\ServiceProvider;
 
@@ -213,7 +215,7 @@ it('publishes the stancl tenancy foundation for host applications', function ():
         ->and($readme)->toContain('npm run build')
         ->and($readme)->toContain('php artisan optimize:clear')
         ->and($readme)->toContain('git rm -r --cached -- resources/js/actions resources/js/routes resources/js/wayfinder public/build public/hot')
-        ->and($readme)->toContain("runs the host application's outstanding migrations once")
+        ->and($readme)->toContain('applies outstanding central migrations, and then runs `tenants:migrate --force`')
         ->and($installCommand)->toContain('core-panel-tenancy-core')
         ->and($installCommand)->toContain('core-panel-tenancy-config')
         ->and($installCommand)->toContain('core-panel-tenancy-migrations')
@@ -1478,4 +1480,43 @@ PHP);
         ->and($providers)->toContain('return [TenancyServiceProvider::class];')
         ->and($providers)->not->toContain('\App\\Providers\\TenancyServiceProvider::class')
         ->and($providers)->not->toContain("TenancyServiceProvider::class,\n    TenancyServiceProvider::class,");
+});
+
+it('runs tenant migrations after host migrations and propagates tenant command failures', function (): void {
+    $command = new class extends Command
+    {
+        public array $calls = [];
+
+        public function call($command, array $arguments = []): int
+        {
+            $this->calls[] = [$command, $arguments];
+
+            return $command === 'tenants:migrate' ? self::FAILURE : self::SUCCESS;
+        }
+    };
+
+    $runner = app(TenancyUpdateMigrationRunner::class);
+
+    expect($runner->run($command))->toBe(Command::FAILURE)
+        ->and(array_column($command->calls, 0))->toBe(['migrate', 'tenants:migrate'])
+        ->and($command->calls[1][1])->toBe(['--force' => true, '--no-interaction' => true]);
+});
+
+it('does not run tenant migrations when host migrations fail', function (): void {
+    $command = new class extends Command
+    {
+        public array $calls = [];
+
+        public function call($command, array $arguments = []): int
+        {
+            $this->calls[] = $command;
+
+            return self::FAILURE;
+        }
+    };
+
+    expect(fn () => app(TenancyUpdateMigrationRunner::class)->run($command))
+        ->toThrow(RuntimeException::class, 'Host database migrations could not be executed.');
+
+    expect($command->calls)->toBe(['migrate']);
 });
