@@ -32,6 +32,7 @@ return [
     'plan' => 'Plan',
     'primary_domain' => 'Primäre Domain',
     'primary_domain_hint' => 'Diese Domain wird der Haupteinstiegspunkt des Mandanten.',
+    'provisioning_failed' => 'Der Mandantenadministrator konnte nicht erstellt werden. Bitte prüfe die Mandanteneinrichtung und versuche es erneut.',
     'reserved_domains' => 'Die folgenden Domains sind für die zentrale Anwendung reserviert: :domains.',
     'status' => 'Status',
     'subtitle' => 'Zentrale Mandanten provisionieren und einsehen.',

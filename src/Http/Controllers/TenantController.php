@@ -12,10 +12,12 @@ use CorePanelTenancy\Http\Requests\StoreTenantRequest;
 use CorePanelTenancy\Http\Requests\UpdateTenantRequest;
 use CorePanelTenancy\Http\Resources\TenantResource;
 use CorePanelTenancy\Support\TenantModelResolver;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -55,13 +57,19 @@ final class TenantController extends Controller
         $tenantModel = $this->models->tenantModelClass();
         Gate::authorize('create', $tenantModel);
 
-        $tenant = $action->execute(
+        $action->execute(
             domains: $request->domains()->all(),
             tenantId: $request->resolvedTenantId(),
             databaseName: $request->databaseName(),
             data: $request->tenantData(),
+            initialize: function (Model $tenant) use ($upsertTenantSuperAdmin, $request): void {
+                if ($upsertTenantSuperAdmin->execute($tenant, $request->tenantSuperAdminData()) === null) {
+                    throw ValidationException::withMessages([
+                        'super_admin_email' => __('core-panel-tenancy::page-tenants.provisioning_failed'),
+                    ]);
+                }
+            },
         );
-        $upsertTenantSuperAdmin->execute($tenant, $request->tenantSuperAdminData());
 
         return redirect()
             ->route('core-panel.users.index', ['tab' => 'tenants'])
@@ -103,8 +111,10 @@ final class TenantController extends Controller
             data: $request->tenantData(),
         );
 
-        if ($request->shouldManageTenantSuperAdmin()) {
-            $upsertTenantSuperAdmin->execute($record->fresh(['domains']), $request->tenantSuperAdminData());
+        if ($request->shouldManageTenantSuperAdmin() && $upsertTenantSuperAdmin->execute($record->fresh(['domains']), $request->tenantSuperAdminData()) === null) {
+            throw ValidationException::withMessages([
+                'super_admin_email' => __('core-panel-tenancy::page-tenants.provisioning_failed'),
+            ]);
         }
 
         return redirect()

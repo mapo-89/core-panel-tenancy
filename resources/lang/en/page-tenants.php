@@ -32,6 +32,7 @@ return [
     'plan' => 'Plan',
     'primary_domain' => 'Primary Domain',
     'primary_domain_hint' => 'This domain becomes the main entrypoint for the tenant.',
+    'provisioning_failed' => 'The tenant administrator could not be created. Please check the tenant setup and try again.',
     'reserved_domains' => 'The following domains are reserved for the central application: :domains.',
     'status' => 'Status',
     'subtitle' => 'Provision and review central tenants.',

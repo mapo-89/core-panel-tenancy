@@ -34,13 +34,16 @@ use CorePanelTenancy\Support\Presence\TenantAwarePresenceCacheKeyResolver;
 use CorePanelTenancy\Support\Settings\TenantAwareSettingsLogoUrlGenerator;
 use CorePanelTenancy\Support\Settings\TenantSettingsIndexRoute;
 use CorePanelTenancy\Support\Tenancy\TenantSwitcher;
+use CorePanelTenancy\Support\TenantProvisioningTracker;
 use Illuminate\Routing\Router;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\ServiceProvider;
 use Inertia\Inertia;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use Spatie\MediaLibrary\Support\UrlGenerator\DefaultUrlGenerator;
+use Stancl\Tenancy\Events\DatabaseCreated;
 use Stancl\Tenancy\Middleware\InitializeTenancyByDomain;
 
 final class CorePanelTenancyServiceProvider extends ServiceProvider
@@ -53,6 +56,7 @@ final class CorePanelTenancyServiceProvider extends ServiceProvider
         $this->mergeFortifyMiddlewareConfig();
         $this->configureMediaLibraryForTenancy();
         $this->bindTenancyDatabaseBackups();
+        $this->app->scoped(TenantProvisioningTracker::class);
         $this->app->bind(PendingNotificationRecovery::class, TenantPendingNotificationRecovery::class);
         $this->app->bind(SettingsIndexRoute::class, TenantSettingsIndexRoute::class);
         $this->app->bind(SystemUpdateSettingsAccess::class, CentralSystemUpdateSettingsAccess::class);
@@ -105,6 +109,9 @@ final class CorePanelTenancyServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        Event::listen(DatabaseCreated::class, static function (DatabaseCreated $event): void {
+            app(TenantProvisioningTracker::class)->record($event);
+        });
         $this->ensureUniversalMiddlewareGroup();
         $this->shareTenancyContext();
         $this->shareNavigation();
