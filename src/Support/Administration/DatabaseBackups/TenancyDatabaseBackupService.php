@@ -168,7 +168,7 @@ final class TenancyDatabaseBackupService
         return in_array($scope, ['central_only', 'full_set'], true);
     }
 
-    public function extractArchive(string $name): TenancyDatabaseBackupArchive
+    public function extractArchive(string $name, bool $forRestore = false): TenancyDatabaseBackupArchive
     {
         $path = $this->pathFor($name);
         $workingPath = $path;
@@ -193,7 +193,12 @@ final class TenancyDatabaseBackupService
             }
 
             try {
-                $this->validateArchiveEntries($zip);
+                $availableBytes = disk_free_space($directory);
+                if ($availableBytes === false) {
+                    throw new RuntimeException('Available backup extraction space could not be determined.');
+                }
+                $maximumSize = $forRestore ? (int) min($availableBytes, PHP_INT_MAX) : min($this->maximumImportSizeBytes(), (int) min($availableBytes, PHP_INT_MAX));
+                $this->validateArchiveEntries($zip, $maximumSize, $forRestore);
 
                 $manifestContents = $zip->getFromName('manifest.json');
 
@@ -255,7 +260,7 @@ final class TenancyDatabaseBackupService
                 'sql_file' => 'central.sql',
             ],
             'tenants' => [],
-            'version' => 1,
+            'version' => 2,
         ];
 
         try {
@@ -264,6 +269,7 @@ final class TenancyDatabaseBackupService
                 $workspace.'/central.dump',
                 $workspace.'/central.sql',
             );
+            $manifest['central']['sha256'] = $this->checksum($workspace.'/central.dump');
 
             foreach ($this->tenancy->tenants() as $tenant) {
                 $tenantId = $this->tenancy->tenantId($tenant);
@@ -283,6 +289,8 @@ final class TenancyDatabaseBackupService
                         'id' => $tenantId,
                         'label' => $tenantLabel,
                         'sql_file' => $sqlRelativePath,
+                        'database' => $this->tenancy->describeTenantDatabase($tenant),
+                        'sha256' => $this->checksum($absolutePath),
                     ];
                 } catch (Throwable $throwable) {
                     report($throwable);
@@ -337,6 +345,16 @@ final class TenancyDatabaseBackupService
         } finally {
             File::deleteDirectory($workspace);
         }
+    }
+
+    private function checksum(string $path): string
+    {
+        $checksum = hash_file('sha256', $path);
+        if ($checksum === false) {
+            throw new RuntimeException('Unable to calculate backup payload checksum.');
+        }
+
+        return $checksum;
     }
 
     private function dumpConnection(string $connectionName, string $dumpPath, string $sqlPath): void
@@ -429,10 +447,9 @@ final class TenancyDatabaseBackupService
         }
     }
 
-    private function validateArchiveEntries(ZipArchive $zip): void
+    private function validateArchiveEntries(ZipArchive $zip, int $maximumSize, bool $forRestore): void
     {
         $totalSize = 0;
-        $maximumSize = $this->maximumImportSizeBytes();
 
         for ($index = 0; $index < $zip->numFiles; $index++) {
             $entry = $zip->statIndex($index);
@@ -453,7 +470,7 @@ final class TenancyDatabaseBackupService
             }
 
             if ($entry['size'] > $maximumSize - $totalSize) {
-                throw new RuntimeException('Database backup archive exceeds the configured import size limit.');
+                throw new RuntimeException($forRestore ? 'Insufficient disk space for database backup extraction.' : 'Database backup archive exceeds the configured import size limit.');
             }
 
             $totalSize += $entry['size'];

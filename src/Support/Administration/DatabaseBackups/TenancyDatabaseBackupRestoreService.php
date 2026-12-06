@@ -86,11 +86,11 @@ final readonly class TenancyDatabaseBackupRestoreService
             return;
         }
 
-        $archive = $this->backups->extractArchive($backup);
+        $archive = $this->backups->extractArchive($backup, forRestore: true);
 
         try {
             if ($mode === 'central_only') {
-                $this->restoreConnection($archive->directory.'/central.dump', $this->tenancy->centralConnectionName());
+                $this->restoreConnection($archive->payloadPath('central.dump'), $this->tenancy->centralConnectionName());
 
                 return;
             }
@@ -126,15 +126,11 @@ final readonly class TenancyDatabaseBackupRestoreService
             }
 
             if ($mode === 'full_set') {
-                $this->restoreConnection($archive->directory.'/central.dump', $this->tenancy->centralConnectionName());
+                $tenantIds = $archive->validateTenantPayloads();
+                $this->preflightFullSet($archive, $tenantIds);
+                $this->restoreConnection($archive->payloadPath('central.dump'), $this->tenancy->centralConnectionName());
 
-                foreach ((array) ($archive->manifest['tenants'] ?? []) as $tenantEntry) {
-                    $tenantId = (string) ($tenantEntry['id'] ?? '');
-
-                    if ($tenantId === '') {
-                        continue;
-                    }
-
+                foreach ($tenantIds as $tenantId) {
                     $this->restoreTenantFromArchive($archive, $tenantId);
                 }
 
@@ -144,6 +140,83 @@ final readonly class TenancyDatabaseBackupRestoreService
             throw new RuntimeException('Unsupported restore mode.');
         } finally {
             $this->backups->cleanupExtractedArchive($archive);
+        }
+    }
+
+    /** @param list<string> $tenantIds */
+    private function preflightFullSet(TenancyDatabaseBackupArchive $archive, array $tenantIds): void
+    {
+        $centralDriver = config('database.connections.'.$this->tenancy->centralConnectionName().'.driver');
+        if (! is_string($centralDriver)) {
+            throw new RuntimeException('Central database driver is not configured.');
+        }
+        $this->preflightDump($archive->payloadPath('central.dump'), $centralDriver, data_get($archive->manifest, 'central.sha256'));
+
+        foreach ($tenantIds as $tenantId) {
+            $entry = collect((array) ($archive->manifest['tenants'] ?? []))
+                ->first(fn (array $entry): bool => ($entry['id'] ?? null) === $tenantId);
+            if (! is_array($entry) || ! is_string($entry['file'] ?? null)) {
+                throw new RuntimeException('Tenant backup metadata is missing.');
+            }
+            $database = $entry['database'] ?? null;
+            if (! is_array($database)) {
+                $tenant = $this->tenancy->findTenant($tenantId);
+                $database = $tenant !== null ? $this->tenancy->describeTenantDatabase($tenant) : null;
+            }
+            if (! is_array($database)) {
+                throw new RuntimeException('Tenant restore configuration cannot be preflighted. Restore the central database separately before restoring legacy tenant backups.');
+            }
+            $driver = $this->tenancy->validateRestoreDatabase($database);
+            $this->preflightDump($archive->payloadPath($entry['file']), $driver, $entry['sha256'] ?? null);
+        }
+    }
+
+    private function preflightDump(string $path, string $driver, mixed $expectedChecksum): void
+    {
+        if (File::size($path) <= 0) {
+            throw new RuntimeException('Database backup payload is empty.');
+        }
+        if ($expectedChecksum !== null) {
+            $actualChecksum = hash_file('sha256', $path);
+            if (! is_string($expectedChecksum) || $actualChecksum === false || ! hash_equals($expectedChecksum, $actualChecksum)) {
+                throw new RuntimeException('Database backup payload checksum verification failed.');
+            }
+        }
+        if ($driver === 'pgsql') {
+            $this->runCommand([
+                'pg_restore',
+                '--no-owner',
+                '--no-acl',
+                '--file='.(PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null'),
+                $path,
+            ], []);
+
+            return;
+        }
+        if (! in_array($driver, ['mysql', 'mariadb'], true)) {
+            throw new RuntimeException('Database backup payload uses an unsupported restore driver.');
+        }
+        if ($expectedChecksum === null) {
+            throw new RuntimeException('Legacy SQL backup integrity cannot be preflighted. Restore the central database and tenants separately.');
+        }
+        $stream = fopen($path, 'rb');
+        if ($stream === false) {
+            throw new RuntimeException('Database backup SQL payload cannot be opened.');
+        }
+        try {
+            $hasContent = false;
+            while (! feof($stream)) {
+                $chunk = fread($stream, 65536);
+                if ($chunk === false) {
+                    throw new RuntimeException('Database backup SQL payload cannot be read.');
+                }
+                $hasContent = $hasContent || trim($chunk) !== '';
+            }
+        } finally {
+            fclose($stream);
+        }
+        if (! $hasContent) {
+            throw new RuntimeException('Database backup SQL payload is empty.');
         }
     }
 
@@ -162,8 +235,11 @@ final readonly class TenancyDatabaseBackupRestoreService
             throw new RuntimeException("Tenant backup payload for [{$tenantId}] is missing.");
         }
 
-        $this->tenancy->runForTenant($tenant, function () use ($archive, $tenantEntry): void {
-            $this->restoreConnection($archive->directory.'/'.$tenantEntry['file'], 'tenant');
+        $payload = $archive->payloadPath($tenantEntry['file']);
+        $this->tenancy->ensureTenantDatabaseForRestore($tenant);
+
+        $this->tenancy->runForTenant($tenant, function () use ($payload): void {
+            $this->restoreConnection($payload, 'tenant');
         });
     }
 
@@ -196,7 +272,9 @@ final readonly class TenancyDatabaseBackupRestoreService
         $temporaryBackupName = 'core-panel-tenant-set-'.bin2hex(random_bytes(8)).'.dump';
         $temporaryBackupPath = $this->backups->ensureDirectoryExists().DIRECTORY_SEPARATOR.$temporaryBackupName;
 
-        File::copy($archive->directory.'/'.$tenantEntry['file'], $temporaryBackupPath);
+        if (! File::copy($archive->payloadPath($tenantEntry['file']), $temporaryBackupPath)) {
+            throw new RuntimeException('Tenant backup payload could not be staged.');
+        }
 
         try {
             $this->tenancy->runForTenant($tenant, function () use ($temporaryBackupName, $tables): void {
@@ -223,7 +301,7 @@ final readonly class TenancyDatabaseBackupRestoreService
         $temporaryBackupName = 'core-panel-central-set-'.bin2hex(random_bytes(8)).'.dump';
         $temporaryBackupPath = $this->backups->ensureDirectoryExists().DIRECTORY_SEPARATOR.$temporaryBackupName;
 
-        File::copy($archive->directory.'/central.dump', $temporaryBackupPath);
+        File::copy($archive->payloadPath('central.dump'), $temporaryBackupPath);
 
         try {
             $this->coreRestoreService->restore($temporaryBackupName, 'tables', $tables);
