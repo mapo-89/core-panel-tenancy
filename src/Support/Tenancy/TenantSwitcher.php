@@ -4,14 +4,17 @@ declare(strict_types=1);
 
 namespace CorePanelTenancy\Support\Tenancy;
 
+use CorePanel\Contracts\SettingsLogoUrlGenerator;
 use CorePanel\Support\Permissions\PermissionService;
 use CorePanel\Support\Settings\SettingsLogoManager;
 use CorePanel\Support\Settings\SettingsRepository;
+use CorePanelTenancy\Support\Settings\TenantAwareSettingsLogoUrlGenerator;
 use CorePanelTenancy\Support\TenantModelResolver;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 use Stancl\Tenancy\Contracts\Tenant as TenantContract;
 
 final readonly class TenantSwitcher
@@ -108,7 +111,7 @@ final readonly class TenantSwitcher
      */
     private function centralOption(Request $request): array
     {
-        $branding = $this->centralBranding();
+        $branding = $this->centralBranding($request);
         $centralDomain = (string) (config('tenancy.central_domains')[0] ?? parse_url((string) config('app.url'), PHP_URL_HOST) ?? '');
         $leaveUrl = $this->routeExists('tenant.leave-impersonation')
             ? route('tenant.leave-impersonation')
@@ -159,33 +162,65 @@ final readonly class TenantSwitcher
     /**
      * @return array{logo_url:?string,name:string,subtitle:?string}
      */
-    private function centralBranding(): array
+    private function centralBranding(Request $request): array
     {
-        $currentTenant = function_exists('tenancy') && tenancy()->initialized
-            ? tenancy()->tenant
-            : null;
+        $branding = app(CentralBrandingCache::class)->remember(function (): array {
+            return $this->inCentralContext(function (): array {
+                $settings = $this->settings->publicUncached();
+                $name = data_get($settings, 'general.app_name');
+                $subtitle = data_get($settings, 'general.app_subtitle');
 
-        if ($currentTenant !== null) {
+                return [
+                    'disk' => (string) config('core-panel.files.logo.disk', config('core-panel.files.disk', 'public')),
+                    'logo_path' => $this->settingsLogo->currentPath(),
+                    'name' => is_string($name) && trim($name) !== '' ? trim($name) : (string) config('app.name'),
+                    'subtitle' => is_string($subtitle) && trim($subtitle) !== '' ? trim($subtitle) : null,
+                ];
+            });
+        });
+
+        $path = $branding['logo_path'];
+        $logoUrl = null;
+        if ($path !== null) {
+            if (! in_array($branding['disk'], ['local', 'public'], true)) {
+                $logoUrl = $this->inCentralContext(fn (): string => Storage::disk($branding['disk'])->url($path));
+            } elseif (tenancy()->initialized && $this->usesDefaultCentralOrigin(app(SettingsLogoUrlGenerator::class))) {
+                $origin = parse_url($this->impersonationContext->centralAppUrl($request));
+                if (is_array($origin) && isset($origin['scheme'], $origin['host'])) {
+                    $logoUrl = $origin['scheme'].'://'.$origin['host']
+                        .(isset($origin['port']) ? ':'.$origin['port'] : '').'/storage/'.ltrim($path, '/');
+                }
+            } else {
+                $logoUrl = $this->inCentralContext(fn (): string => app(SettingsLogoUrlGenerator::class)->generate($path));
+            }
+        }
+
+        return ['logo_url' => $logoUrl, 'name' => $branding['name'], 'subtitle' => $branding['subtitle']];
+    }
+
+    private function usesDefaultCentralOrigin(SettingsLogoUrlGenerator $generator): bool
+    {
+        return $generator instanceof TenantAwareSettingsLogoUrlGenerator && ! config('app.asset_url');
+    }
+
+    /**
+     * @template T
+     *
+     * @param  \Closure(): T  $callback
+     * @return T
+     */
+    private function inCentralContext(\Closure $callback): mixed
+    {
+        $tenant = tenancy()->initialized ? tenancy()->tenant : null;
+        if ($tenant instanceof TenantContract) {
             tenancy()->end();
         }
 
         try {
-            $publicSettings = $this->settings->public();
-            $appName = data_get($publicSettings, 'general.app_name');
-            $appSubtitle = data_get($publicSettings, 'general.app_subtitle');
-
-            return [
-                'logo_url' => $this->settingsLogo->currentUrl(),
-                'name' => is_string($appName) && trim($appName) !== ''
-                    ? trim($appName)
-                    : (string) config('app.name'),
-                'subtitle' => is_string($appSubtitle) && trim($appSubtitle) !== ''
-                    ? trim($appSubtitle)
-                    : null,
-            ];
+            return $callback();
         } finally {
-            if ($currentTenant instanceof TenantContract) {
-                tenancy()->initialize($currentTenant);
+            if ($tenant instanceof TenantContract) {
+                tenancy()->initialize($tenant);
             }
         }
     }

@@ -13,6 +13,7 @@ use CorePanel\Http\Controllers\Administration\AdministrationController;
 use CorePanel\Http\Controllers\Administration\DatabaseBackupController;
 use CorePanel\Support\Migrations\MigrationPathResolver;
 use CorePanel\Support\Notifications\PendingNotificationRecovery;
+use CorePanel\Support\Settings\BrandingChanged;
 use CorePanel\Support\Settings\SettingsIndexRoute;
 use CorePanelTenancy\Console\ConvertMySqlDatetimesCommand;
 use CorePanelTenancy\Console\ConvertTimestampsToTimestamptzCommand;
@@ -33,6 +34,7 @@ use CorePanelTenancy\Support\Notifications\TenantPendingNotificationRecovery;
 use CorePanelTenancy\Support\Presence\TenantAwarePresenceCacheKeyResolver;
 use CorePanelTenancy\Support\Settings\TenantAwareSettingsLogoUrlGenerator;
 use CorePanelTenancy\Support\Settings\TenantSettingsIndexRoute;
+use CorePanelTenancy\Support\Tenancy\CentralBrandingCache;
 use CorePanelTenancy\Support\Tenancy\TenantSwitcher;
 use CorePanelTenancy\Support\TenantProvisioningTracker;
 use Illuminate\Routing\Router;
@@ -109,6 +111,10 @@ final class CorePanelTenancyServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        Event::listen(BrandingChanged::class, static function (): void {
+            app(CentralBrandingCache::class)->invalidate();
+        });
+
         Event::listen(DatabaseCreated::class, static function (DatabaseCreated $event): void {
             app(TenantProvisioningTracker::class)->record($event);
         });

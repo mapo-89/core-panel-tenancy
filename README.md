@@ -50,6 +50,10 @@ Host applications can extend the conversion lists for addon-specific or project-
 
 The conversion uses the configured source timezone from `core-panel.database.timestamp_tz_conversion.legacy_timezone` and converts directly to `timestamptz`, so the stored instant does not depend on the PostgreSQL session timezone.
 
+## Tenant switcher branding
+
+The tenant switcher caches central public branding metadata per locale for up to one minute. It does not cache permissions, tenant options, or request-specific URLs. Central general settings and logo updates invalidate the shared branding generation after the central database transaction commits. Reads inside an open central transaction bypass the shared cache. Database-backed branding cache entries use the central connection (or the explicitly configured shared cache connection); cache misses read public values directly in central context, without a previously resolved tenant cache repository. Other cache backends isolated per tenant fall back to the bounded TTL. Central local/public logos are resolved against the central application origin rather than the active tenant host.
+
 ## Update
 
 ### Upgrading To 1.6.0 (Breaking)
