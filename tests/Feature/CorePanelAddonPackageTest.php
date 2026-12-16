@@ -483,7 +483,7 @@ it('publishes the stancl tenancy foundation for host applications', function ():
         ->and($tenantSettingsController)->toContain("'abilities' => ApiTokenAbilityOptions::options()")
         ->and($tenantSettingsController)->toContain("'canCreate' => true")
         ->and($tenantSettingsController)->toContain("'canDelete' => true")
-        ->and($tenantSettingsController)->toContain("->route(\$this->tenantAwareRouteName('core-panel.settings.index'), ['tab' => \$tab])")
+        ->and($tenantSettingsController)->toContain("->route(app(SettingsIndexRoute::class)->name(\$request), ['tab' => \$tab])")
         ->and($tenantSettingsController)->toContain("->route(\$this->tenantAwareRouteName('core-panel.settings.index'), ['tab' => 'appearance'])")
         ->and($tenantSettingsController)->toContain("return 'tenant.'.\$routeName;")
         ->and($tenantSettingsController)->toContain("if (\$group === 'general' && \$key === 'app_subtitle' && \$value === null) {")

@@ -10,6 +10,7 @@ use CorePanel\Support\Administration\SystemUpdates\ApplicationHealthUrl;
 use CorePanel\Support\Administration\SystemUpdates\SystemUpdaterClient;
 use CorePanel\Support\Administration\SystemUpdates\SystemUpdateSettingsPayload;
 use CorePanel\Support\Permissions\PermissionService;
+use CorePanel\Support\TableBuilder\PageSize;
 use CorePanelTenancy\Support\Administration\DatabaseBackups\TenancyDatabaseBackupFile;
 use CorePanelTenancy\Support\Administration\DatabaseBackups\TenancyDatabaseBackupRestoreService;
 use CorePanelTenancy\Support\Administration\DatabaseBackups\TenancyDatabaseBackupService;
@@ -145,8 +146,8 @@ final class TenancyAdministrationController extends Controller
             )
             ->values();
 
-        $perPage = max(1, min(100, $request->integer('per_page', 10)));
         $total = $sortedBackups->count();
+        $perPage = PageSize::resolve($request->query('per_page'), 10, total: $total);
         $lastPage = max(1, (int) ceil($total / $perPage));
         $page = max(1, min($lastPage, $request->integer('page', 1)));
         $pageBackups = $sortedBackups->forPage($page, $perPage)->values();
@@ -159,6 +160,7 @@ final class TenancyAdministrationController extends Controller
                     'lastPage' => $lastPage,
                     'page' => $page,
                     'perPage' => $perPage,
+                    ...PageSize::state($request->query('per_page'), $total),
                     'to' => $total === 0 ? null : min($page * $perPage, $total),
                     'total' => $total,
                 ],

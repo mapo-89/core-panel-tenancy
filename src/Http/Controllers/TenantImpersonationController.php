@@ -37,9 +37,9 @@ final class TenantImpersonationController extends Controller
             abort(403);
         }
 
-        abort_unless(Auth::guard($authGuard)->loginUsingId($userId) !== false, 403);
-
         $context = app(CentralImpersonationContext::class);
+        $context->suppressBrowserNotification($request);
+        abort_unless(Auth::guard($authGuard)->loginUsingId($userId) !== false, 403);
 
         $context->storeFromEncryptedPayload(
             $request,

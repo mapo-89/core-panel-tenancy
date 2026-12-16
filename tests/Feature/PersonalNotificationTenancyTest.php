@@ -3,9 +3,13 @@
 declare(strict_types=1);
 
 use CorePanel\Models\PersonalNotification;
+use CorePanel\Support\Auth\KnownLoginBrowsers;
 use CorePanel\Support\Notifications\NotificationSettings;
 use CorePanel\Support\Notifications\PersonalNotifications;
 use CorePanel\Tests\FakeUser;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cookie;
+use Illuminate\Support\Facades\Queue;
 use Stancl\Tenancy\Bootstrappers\DatabaseTenancyBootstrapper;
 use Stancl\Tenancy\Contracts\TenantWithDatabase;
 use Stancl\Tenancy\Database\Concerns\HasDatabase;
@@ -57,13 +61,29 @@ it('isolates personal notification preferences and inboxes across tenant databas
             $bootstrapper->revert();
         }
         $bootstrapper->bootstrap($tenants['alpha']);
-        $service->save($user, ['login' => ['in_app' => true, 'mail' => false], 'operational' => ['in_app' => true, 'mail' => false]]);
+        $browsers = app(KnownLoginBrowsers::class);
+        $cookieName = KnownLoginBrowsers::COOKIE_NAME;
+        expect($browsers->remember(Request::create('/login'), $user, 'web'))->toBeTrue();
+        $alphaCookie = Cookie::queued($cookieName)->getValue();
+        $gotifyServer = 'https://gotify.example.test';
+        app(NotificationSettings::class)->save(['gotify_enabled' => true, 'gotify_url' => $gotifyServer]);
+        $service->save(
+            $user,
+            ['login' => ['in_app' => true, 'mail' => false, 'gotify' => true], 'operational' => ['in_app' => true, 'mail' => false]],
+            'synthetic-alpha-token',
+            gotifyServer: $gotifyServer,
+        );
+        Queue::fake();
         $service->send($user, 'login', 'Alpha', 'Alpha message');
         expect(PersonalNotification::count())->toBe(1);
         $bootstrapper->revert();
 
         $bootstrapper->bootstrap($tenants['beta']);
+        expect($browsers->remember(Request::create('/login', 'POST', cookies: [$cookieName => $alphaCookie]), $user, 'web'))->toBeTrue();
+        app(NotificationSettings::class)->save(['gotify_enabled' => true, 'gotify_url' => $gotifyServer]);
         expect($service->preferences($user)['login']['in_app'])->toBeFalse()
+            ->and($service->gotifyProfile($user)['configured'])->toBeFalse()
+            ->and($service->gotifyToken($user, $gotifyServer))->toBeNull()
             ->and(PersonalNotification::count())->toBe(0);
         app(NotificationSettings::class)->save(['in_app_enabled' => false]);
         $service->send($user, 'operational', 'Beta', 'Disabled notification');
@@ -71,7 +91,10 @@ it('isolates personal notification preferences and inboxes across tenant databas
         $bootstrapper->revert();
 
         $bootstrapper->bootstrap($tenants['alpha']);
+        expect($browsers->remember(Request::create('/login', 'POST', cookies: [$cookieName => $alphaCookie]), $user, 'web'))->toBeFalse();
         expect($service->channels()['in_app'])->toBeTrue()
+            ->and($service->gotifyProfile($user)['configured'])->toBeTrue()
+            ->and($service->gotifyToken($user, $gotifyServer))->toBe('synthetic-alpha-token')
             ->and($service->preferences($user)['login']['in_app'])->toBeTrue()
             ->and(PersonalNotification::count())->toBe(1);
     } finally {

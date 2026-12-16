@@ -15,12 +15,14 @@ use CorePanel\Support\Api\ApiTokenAbilityOptions;
 use CorePanel\Support\Config\CorePanelConfig;
 use CorePanel\Support\Mail\MailServerSettings;
 use CorePanel\Support\Notifications\NotificationSettings;
+use CorePanel\Support\Settings\SettingsIndexRoute;
 use CorePanel\Support\Settings\SettingsSchema;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 final class SettingsController extends Controller
 {
@@ -47,7 +49,7 @@ final class SettingsController extends Controller
         ]);
     }
 
-    public function update(UpdateSettingsRequest $request, string $group): RedirectResponse
+    public function update(UpdateSettingsRequest $request, string $group): HttpResponse
     {
         abort_unless($request->user()?->can('settings.update') ?? false, 403);
 
@@ -59,7 +61,13 @@ final class SettingsController extends Controller
             (array) $request->validated('values', []),
         );
 
+        $previousInstallButton = $group === 'general' && isset($payload['pwa_install_button'])
+            ? (bool) ($this->getSettingsGroup->execute($group)['pwa_install_button'] ?? config('pwa.install-button', false))
+            : null;
+
         $updated = $this->updateSettingsGroup->execute($group, $payload);
+        $installButtonChanged = $previousInstallButton !== null
+            && $updated['pwa_install_button'] !== $previousInstallButton;
 
         $this->activityLog
             ->withCauser($request->user())
@@ -74,9 +82,12 @@ final class SettingsController extends Controller
             default => $group,
         };
 
-        return redirect()
-            ->route($this->tenantAwareRouteName('core-panel.settings.index'), ['tab' => $tab])
+        $redirect = redirect()
+            ->route(app(SettingsIndexRoute::class)->name($request), ['tab' => $tab])
             ->with('status', __('core-panel::settings.messages.saved'));
+
+        // The PWA prompt is rendered outside Inertia's application root.
+        return $installButtonChanged ? Inertia::location($redirect) : $redirect;
     }
 
     public function updateStyles(UpdateStyleSettingsRequest $request): RedirectResponse
@@ -203,6 +214,10 @@ final class SettingsController extends Controller
         $payload = [];
 
         foreach ((array) $definition['fields'] as $key => $field) {
+            if (($field['optional'] ?? false) && ! array_key_exists($key, $values)) {
+                continue;
+            }
+
             $value = data_get($values, "{$key}.value");
 
             if ($group === 'general' && $key === 'app_subtitle' && $value === null) {

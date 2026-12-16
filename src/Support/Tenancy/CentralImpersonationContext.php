@@ -124,6 +124,7 @@ final readonly class CentralImpersonationContext
             return $user;
         }
 
+        $this->suppressBrowserNotification($request);
         if ($guard->loginUsingId(trim($userId)) === false) {
             return null;
         }
@@ -145,10 +146,17 @@ final readonly class CentralImpersonationContext
 
         $guard = Auth::guard(config('auth.defaults.guard'));
         $guard->logout();
+        $this->suppressBrowserNotification($request);
         $guard->login($user);
         $this->forget($request);
 
         return $user;
+    }
+
+    public function suppressBrowserNotification(Request $request): void
+    {
+        // Keep the add-on compatible with CorePanel versions that predate browser alerts.
+        $request->attributes->set('core-panel.login.suppress_browser_notification', true);
     }
 
     public function centralAppUrl(Request $request): string
