@@ -38,7 +38,8 @@ final class TenancyDatabaseBackupController extends Controller
 
     public function updateSettings(Request $request): RedirectResponse
     {
-        abort_unless($this->backups->enabled(), 404);
+        $this->ensureAvailable();
+        abort_unless($request->user()?->can('database-backups.update') ?? false, 403);
 
         $validated = Validator::make($request->all(), [
             'automatic_enabled' => ['required', 'boolean'],
@@ -70,7 +71,7 @@ final class TenancyDatabaseBackupController extends Controller
 
     public function store(Request $request): RedirectResponse
     {
-        abort_unless($this->backups->enabled(), 404);
+        $this->ensureAvailable();
         abort_unless($request->user() !== null && $this->permissions->userHas($request->user(), 'database-backups.create'), 403);
 
         $scope = (string) $request->input('scope', 'central_only');
@@ -98,7 +99,7 @@ final class TenancyDatabaseBackupController extends Controller
 
     public function importBackup(Request $request): RedirectResponse
     {
-        abort_unless($this->backups->enabled(), 404);
+        $this->ensureAvailable();
         abort_unless($request->user() !== null && $this->permissions->userHas($request->user(), 'database-backups.create'), 403);
 
         $validated = Validator::make($request->all(), [
@@ -147,8 +148,8 @@ final class TenancyDatabaseBackupController extends Controller
 
     public function emergencyKit(Request $request): StreamedResponse
     {
-        abort_unless($this->backups->enabled(), 404);
-        abort_unless($request->user() !== null && $this->permissions->userHas($request->user(), 'database-backups.update'), 403);
+        $this->ensureAvailable();
+        abort_unless($request->user()?->can('database-backups.update') ?? false, 403);
 
         $settings = $this->settings->toArray();
         $payload = [
@@ -174,7 +175,7 @@ final class TenancyDatabaseBackupController extends Controller
 
     public function download(Request $request, string $backup): BinaryFileResponse
     {
-        abort_unless($this->backups->enabled(), 404);
+        $this->ensureAvailable();
         abort_unless($request->user() !== null && $this->permissions->userHas($request->user(), 'database-backups.view'), 403);
         abort_unless($this->backups->exists($backup), 404);
 
@@ -183,7 +184,7 @@ final class TenancyDatabaseBackupController extends Controller
 
     public function downloadSql(Request $request, string $backup): BinaryFileResponse
     {
-        abort_unless($this->backups->enabled(), 404);
+        $this->ensureAvailable();
         abort_unless($request->user() !== null && $this->permissions->userHas($request->user(), 'database-backups.view'), 403);
         abort_unless($this->backups->exists($backup), 404);
 
@@ -200,7 +201,7 @@ final class TenancyDatabaseBackupController extends Controller
 
     public function restore(Request $request, string $backup): JsonResponse|RedirectResponse
     {
-        abort_unless($this->backups->enabled(), 404);
+        $this->ensureAvailable();
         abort_unless($request->user() !== null && $this->permissions->userHas($request->user(), 'database-backups.restore'), 403);
         abort_unless($this->backups->exists($backup), 404);
 
@@ -293,7 +294,7 @@ final class TenancyDatabaseBackupController extends Controller
 
     public function restoreStatus(Request $request, string $restoreId): JsonResponse
     {
-        abort_unless($this->backups->enabled(), 404);
+        $this->ensureAvailable();
         abort_unless($request->user() !== null && $this->permissions->userHas($request->user(), 'database-backups.restore'), 403);
 
         return response()->json([
@@ -306,7 +307,7 @@ final class TenancyDatabaseBackupController extends Controller
 
     public function destroy(Request $request, string $backup): RedirectResponse
     {
-        abort_unless($this->backups->enabled(), 404);
+        $this->ensureAvailable();
         abort_unless($request->user() !== null && $this->permissions->userHas($request->user(), 'database-backups.delete'), 403);
         abort_unless($this->backups->exists($backup), 404);
 
@@ -316,6 +317,12 @@ final class TenancyDatabaseBackupController extends Controller
         return back()->with('success', __('database_backups.deleted'));
     }
 
+    private function ensureAvailable(): void
+    {
+        abort_if(tenancy()->initialized || request()->routeIs('tenant.core-panel.database-backups.*'), 403);
+        abort_unless($this->backups->enabled(), 404);
+    }
+
     private function restoreResponse(Request $request, string $message, int $status = 200, ?string $restoreId = null): JsonResponse|RedirectResponse
     {
         if ($request->expectsJson()) {
@@ -323,7 +330,7 @@ final class TenancyDatabaseBackupController extends Controller
                 'message' => $message,
                 'restore' => $restoreId !== null ? [
                     'id' => $restoreId,
-                    'status_url' => route('core-panel.database-backups.restore.status', ['restoreId' => $restoreId]),
+                    'status_url' => route('core-panel.database-backups.restore.status', ['restoreId' => $restoreId], absolute: false),
                 ] : null,
             ], $status);
         }

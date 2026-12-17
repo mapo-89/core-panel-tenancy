@@ -33,6 +33,7 @@ import type {
 type CorePanelTenancyContext = {
     centralDomain: string | null
     isCentral: boolean
+    managementUrl?: string | null
     currentTenantId: string | null
     currentTenantName: string | null
 }
@@ -52,6 +53,8 @@ type ManagedRoleRecord = {
 type UserManagementTab = 'users' | 'user_groups' | 'roles' | 'tenants'
 
 const props = defineProps<{
+    activeTab?: UserManagementTab
+    availableTabs: UserManagementTab[]
     assignableUsers: AssignableUser[]
     assignableRoles: RoleRecord[]
     canAssignRoles: boolean
@@ -83,7 +86,7 @@ const props = defineProps<{
     }
 }>()
 
-const activeTab = ref<UserManagementTab>('users')
+const activeTab = ref<UserManagementTab>(props.activeTab ?? 'users')
 const dialog = useDialog()
 const tenantRefreshKey = ref(0)
 const page = usePage<UsersPageProps>()
@@ -141,7 +144,7 @@ const tabSchema = computed<TabsSchema>(() => ({
             key: 'roles',
             label: 'navigation.roles',
         },
-        ...(canManageTenants.value
+        ...(canManageTenants.value && page.props.tenancy?.managementUrl
             ? [
                   {
                       component: 'UserTenantsTab',
@@ -155,10 +158,16 @@ const tabSchema = computed<TabsSchema>(() => ({
                   } satisfies TabsSchema['tabs'][number],
               ]
             : []),
-    ],
+    ].filter(
+        (tab) =>
+            tab.key === 'tenants' ||
+            props.availableTabs.some((key) => key === tab.key),
+    ),
 }))
 
 const { can } = useCan()
+
+const canImportUserGroups = computed(() => can('user-groups.import'))
 
 function reloadUsers(): void {
     router.reload({
@@ -316,6 +325,7 @@ function resyncManagedRoles(): void {
                 </Button>
                 <template v-else-if="activeTab === 'user_groups'">
                     <Button
+                        v-if="canImportUserGroups"
                         class="gap-2"
                         outlined
                         severity="secondary"
@@ -324,7 +334,11 @@ function resyncManagedRoles(): void {
                         <AppIcon name="upload" />
                         <span>{{ $t('page-user-groups.import_action') }}</span>
                     </Button>
-                    <Button class="gap-2" @click="openCreateUserGroupDialog">
+                    <Button
+                        v-if="can('user-groups.create')"
+                        class="gap-2"
+                        @click="openCreateUserGroupDialog"
+                    >
                         <AppIcon name="plus" />
                         <span>{{ $t('page-user-groups.create') }}</span>
                     </Button>

@@ -7,6 +7,10 @@ return [
         'tenants' => ['create', 'view', 'update', 'delete'],
     ],
 
+    'route_name_prefix_aliases' => [
+        'tenant.core-panel.' => 'core-panel.',
+    ],
+
     'route_permissions' => [
         'tenants.dtApi' => 'tenants.view',
         'tenants.impersonate' => 'tenants.update',

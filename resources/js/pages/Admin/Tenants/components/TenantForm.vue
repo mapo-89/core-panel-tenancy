@@ -37,9 +37,13 @@ type DialogRef = {
     }
 }
 
+const props = defineProps<{
+    tenant?: TenantManagementRecord | null
+    returnUrl?: string
+}>()
 const dialogRef = inject<{ value: DialogRef }>('dialogRef')
 const onSaved = dialogRef?.value.data?.onSaved
-const tenant = dialogRef?.value.data?.tenant ?? null
+const tenant = dialogRef?.value.data?.tenant ?? props.tenant ?? null
 const isEditMode = computed(() => tenant !== null)
 const additionalDomains = computed(
     () => tenant?.domains.slice(1).join('\n') ?? '',
@@ -89,7 +93,7 @@ function cancel(): void {
     if (dialogRef !== undefined) {
         dialogRef.value.close()
     } else {
-        router.visit(tenantsIndex.url())
+        router.visit(props.returnUrl ?? tenantsIndex.url())
     }
 }
 </script>

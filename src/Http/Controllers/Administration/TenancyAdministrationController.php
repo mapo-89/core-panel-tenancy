@@ -75,39 +75,46 @@ final class TenancyAdministrationController extends Controller
     {
         $user = $request->user();
 
-        if ($user === null || ! $this->backups->enabled() || ! $this->permissions->userHas($user, 'database-backups.view')) {
+        if (tenancy()->initialized || $request->routeIs('tenant.core-panel.*') || $user === null || ! $this->backups->enabled() || ! $this->permissions->canAccessDatabaseBackups($user)) {
             return null;
         }
 
+        $canDownload = $this->permissions->userHas($user, 'database-backups.view');
+        $canRestore = $this->permissions->userHas($user, 'database-backups.restore')
+            && $this->backupRestoreService->supportsRestore();
         $canUpdateBackupSettings = $this->canManageDatabaseBackupSettings($user);
 
         return [
-            ...$this->buildBackupsTable($request, $this->backups->list()),
+            ...$this->buildBackupsTable($request, $this->backups->list(), $canDownload || $canRestore),
             'backupScopes' => $this->backups->availableBackupScopes(),
-            'cloudBackup' => $this->cloudBackups->status(),
+            ...($canDownload || $canUpdateBackupSettings ? ['cloudBackup' => $this->cloudBackups->status()] : []),
             'routes' => [
-                'destroy' => route('core-panel.database-backups.destroy', ['backup' => '__BACKUP__']),
-                'download' => route('core-panel.database-backups.download', ['backup' => '__BACKUP__']),
-                'downloadSql' => route('core-panel.database-backups.download-sql', ['backup' => '__BACKUP__']),
+                'destroy' => route('core-panel.database-backups.destroy', ['backup' => '__BACKUP__'], absolute: false),
+                'download' => $canDownload
+                    ? route('core-panel.database-backups.download', ['backup' => '__BACKUP__'], absolute: false)
+                    : null,
+                'downloadSql' => $canDownload
+                    ? route('core-panel.database-backups.download-sql', ['backup' => '__BACKUP__'], absolute: false)
+                    : null,
                 'emergencyKit' => $canUpdateBackupSettings
-                    ? route('core-panel.database-backups.emergency-kit')
+                    ? route('core-panel.database-backups.emergency-kit', absolute: false)
                     : null,
-                'import' => route('core-panel.database-backups.import'),
-                'restore' => $this->backupRestoreService->supportsRestore()
-                    ? route('core-panel.database-backups.restore', ['backup' => '__BACKUP__'])
+                'import' => route('core-panel.database-backups.import', absolute: false),
+                'restore' => $canRestore
+                    ? route('core-panel.database-backups.restore', ['backup' => '__BACKUP__'], absolute: false)
                     : null,
-                'restoreStatus' => $this->backupRestoreService->supportsRestore()
-                    ? route('core-panel.database-backups.restore.status', ['restoreId' => '__RESTORE__'])
+                'restoreStatus' => $canRestore
+                    ? route('core-panel.database-backups.restore.status', ['restoreId' => '__RESTORE__'], absolute: false)
                     : null,
                 'settings' => $canUpdateBackupSettings
-                    ? route('core-panel.database-backups.settings.update')
+                    ? route('core-panel.database-backups.settings.update', absolute: false)
                     : null,
-                'store' => route('core-panel.database-backups.store'),
+                'store' => route('core-panel.database-backups.store', absolute: false),
             ],
             'settings' => $this->databaseBackupSettingsPayload($canUpdateBackupSettings),
             'tableOptions' => [
-                'central' => $this->backupRestoreService->tableOptions(),
-                'tenant' => $this->backupRestoreService->tenantTableOptions(),
+                'central' => $canRestore ? $this->backupRestoreService->tableOptions() : [],
+                'tenant' => $canRestore ? $this->backupRestoreService->tenantTableOptions() : [],
             ],
         ];
     }
@@ -116,7 +123,7 @@ final class TenancyAdministrationController extends Controller
      * @param  Collection<int, DatabaseBackupFile|TenancyDatabaseBackupFile>  $backups
      * @return array{backups: array<int, array<string, mixed>>, backupsTable: array<string, mixed>, summary: array<string, mixed>}
      */
-    private function buildBackupsTable(Request $request, Collection $backups): array
+    private function buildBackupsTable(Request $request, Collection $backups, bool $includeRestoreDetails): array
     {
         $defaultColumns = ['name', 'content_scope', 'storage_locations', 'encrypted', 'source', 'created_at', 'size'];
         $search = trim((string) $request->query('search', ''));
@@ -151,9 +158,18 @@ final class TenancyAdministrationController extends Controller
         $lastPage = max(1, (int) ceil($total / $perPage));
         $page = max(1, min($lastPage, $request->integer('page', 1)));
         $pageBackups = $sortedBackups->forPage($page, $perPage)->values();
+        $formatBackup = static function (DatabaseBackupFile|TenancyDatabaseBackupFile $backup) use ($includeRestoreDetails): array {
+            $data = $backup->toArray();
+            if (! $includeRestoreDetails) {
+                unset($data['restore_scopes'], $data['tenant_options']);
+            }
+
+            return $data;
+        };
+        $latest = $backups->first();
 
         return [
-            'backups' => $pageBackups->map(fn (object $backup): array => $backup->toArray())->all(),
+            'backups' => $pageBackups->map($formatBackup)->all(),
             'backupsTable' => [
                 'pagination' => [
                     'from' => $total === 0 ? null : (($page - 1) * $perPage) + 1,
@@ -176,7 +192,7 @@ final class TenancyAdministrationController extends Controller
             ],
             'summary' => [
                 'count' => $backups->count(),
-                'latest' => $backups->first()?->toArray(),
+                'latest' => $latest === null ? null : $formatBackup($latest),
                 'total_size' => $backups->sum(fn (object $backup): int => (int) $backup->size),
             ],
         ];
@@ -198,7 +214,8 @@ final class TenancyAdministrationController extends Controller
 
     private function canManageDatabaseBackupSettings(Authenticatable $user): bool
     {
-        return $this->permissions->userHasAssignedPermission($user, 'database-backups.update');
+        return $user->can('database-backups.update')
+            && $this->permissions->userHasAssignedPermission($user, 'database-backups.update');
     }
 
     private function sourceFilter(Request $request): string
@@ -269,7 +286,7 @@ final class TenancyAdministrationController extends Controller
     {
         $user = $request->user();
 
-        if ($user === null || ! $this->systemUpdater->enabled() || ! $this->permissions->userHas($user, 'system-updates.view')) {
+        if (tenancy()->initialized || $request->routeIs('tenant.core-panel.*') || $user === null || ! $this->systemUpdater->enabled() || ! $this->permissions->userHas($user, 'system-updates.view')) {
             return null;
         }
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use CorePanel\Contracts\SettingsLogoUrlGenerator;
 use CorePanel\Support\Migrations\ManagedMigrationScaffoldMigrator;
 use CorePanel\Support\Migrations\MigrationPathResolver;
+use CorePanel\Support\Permissions\RoutePermissionResolver;
 use CorePanel\Support\Publishing\CorePanelPublisher;
 use CorePanelTenancy\Console\InstallTenancyCommand;
 use CorePanelTenancy\Console\UpdateTenancyCommand;
@@ -20,6 +21,7 @@ use CorePanelTenancy\Support\Tenancy\CentralImpersonationContext;
 use CorePanelTenancy\Support\Tenancy\TenantSwitcher;
 use CorePanelTenancy\Support\Wayfinder\WayfinderRouteUrlNormalizer;
 use Illuminate\Console\Command;
+use Illuminate\Routing\Route;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\ServiceProvider;
 
@@ -67,6 +69,31 @@ function readTenancyPublishManifest(string $basePath): array
 
     return $decoded;
 }
+
+it('inherits central permission rules for tenant CorePanel routes and respects exact tenant overrides', function (): void {
+    config()->set('core-panel-access.route_permissions', array_replace(config('core-panel-access.route_permissions'), [
+        'core-panel.forms.submissions.attachment' => 'host.custom',
+        'tenant.core-panel.forms.submissions.export' => 'host.export',
+        'tenant.core-panel.user-groups.preview' => null,
+    ]));
+    config()->set('core-panel-access.ignored_route_names', [
+        'core-panel.users.edit',
+        'tenant.core-panel.users.show',
+    ]);
+
+    $resolver = app(RoutePermissionResolver::class);
+    $permission = fn (string $name): ?string => $resolver->resolve((new Route('GET', '/', fn () => null))->name($name));
+
+    expect($permission('tenant.core-panel.user-groups.import'))->toBe('user-groups.import')
+        ->and($permission('tenant.core-panel.user-groups.permissions.update'))->toBeNull()
+        ->and($permission('tenant.core-panel.users.destroy'))->toBe('users.delete')
+        ->and($permission('tenant.core-panel.users.edit'))->toBeNull()
+        ->and($permission('tenant.core-panel.users.show'))->toBeNull()
+        ->and($permission('tenant.core-panel.forms.submissions.attachment'))->toBe('host.custom')
+        ->and($permission('tenant.core-panel.forms.submissions.export'))->toBe('host.export')
+        ->and($permission('tenant.core-panel.user-groups.preview'))->toBeNull()
+        ->and($permission('tenant.tenants.impersonate'))->toBeNull();
+});
 
 it('registers central tenancy migrations and tenant-specific migration overrides', function (): void {
     $basePath = makeTenancyUpdateBasePath('package-migration-paths');
@@ -315,7 +342,8 @@ it('publishes the stancl tenancy foundation for host applications', function ():
         ->and($tenantController)->toContain('public function dtApi(): JsonResponse')
         ->and($tenantController)->toContain('public function edit(string $tenant): Response')
         ->and($tenantController)->toContain('UpsertTenantSuperAdminAction')
-        ->and($tenantController)->toContain("->route('core-panel.users.index', ['tab' => 'tenants'])")
+        ->and($tenantController)->toContain("Inertia::render('Admin/Tenants/Index'")
+        ->and($tenantController)->toContain("return 'tenants.index';")
         ->and($tenantImpersonationController)->toContain('ImpersonationToken::create([')
         ->and($tenantImpersonationController)->toContain("route('tenant.core-panel.dashboard', absolute: false)")
         ->and($tenantAppImpersonationController)->toContain('ImpersonationToken::findOrFail($token)')

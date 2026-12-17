@@ -5,7 +5,9 @@ declare(strict_types=1);
 use CorePanel\Contracts\SystemUpdateSettingsAccess;
 use CorePanel\Support\Administration\SystemUpdates\SystemUpdateSettingsPayload;
 use CorePanel\Tests\FakeUser;
+use Illuminate\Contracts\Auth\Access\Gate;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\PermissionRegistrar;
 use Stancl\Tenancy\Tenancy;
@@ -69,4 +71,21 @@ it('forbids tenant administrators from changing global automatic update settings
             'window_start' => null,
         ])
         ->assertForbidden();
+});
+
+it('rejects shared system update actions in the tenant context', function (): void {
+    Http::fake();
+    $actor = tenantSystemUpdateAdministrator();
+    $actor->givePermissionTo(Permission::findOrCreate('system-updates.view', 'web'));
+    app(Gate::class)->before(
+        static fn ($user, string $ability): ?bool => in_array($ability, ['system-updates.view', 'system-updates.update'], true) ? true : null,
+    );
+    $tenancy = app(Tenancy::class);
+    $tenancy->initialized = true;
+    app()->instance(Tenancy::class, $tenancy);
+
+    $this->actingAs($actor)->getJson(route('core-panel.system-updates.status'))->assertForbidden();
+    $this->postJson(route('core-panel.system-updates.check'))->assertForbidden();
+    $this->postJson(route('core-panel.system-updates.update'))->assertForbidden();
+    Http::assertNothingSent();
 });

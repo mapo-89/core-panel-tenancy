@@ -66,7 +66,7 @@ function openCreateTenantDialog(): void {
     >
         <Head :title="$t('page-tenants.page_title')" />
 
-        <template #actions>
+        <template #page-actions>
             <Button
                 v-if="can('tenants.create')"
                 class="gap-2"

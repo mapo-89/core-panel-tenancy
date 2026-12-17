@@ -13,6 +13,6 @@ final readonly class CentralSystemUpdateSettingsAccess implements SystemUpdateSe
 
     public function allows(): bool
     {
-        return ! $this->tenancy->initialized;
+        return ! $this->tenancy->initialized && ! request()->routeIs('tenant.core-panel.system-updates.*');
     }
 }

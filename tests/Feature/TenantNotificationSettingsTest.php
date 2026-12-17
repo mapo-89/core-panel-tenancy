@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 use CorePanel\Support\Mail\MailServerSettings;
 use CorePanel\Support\Notifications\NotificationSettings;
+use CorePanel\Support\Settings\SettingsRepository;
 use CorePanel\Tests\FakeUser;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
 use Inertia\ServiceProvider;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\PermissionRegistrar;
 
-it('exposes and saves mail and notification settings through tenant route overrides', function (): void {
+it('opens and saves tenant settings with the edit permission alone', function (): void {
     if (! corePanelTestbenchDatabaseAvailable()) {
         $this->markTestSkipped('SQLite unavailable.');
     }
@@ -18,10 +21,16 @@ it('exposes and saves mail and notification settings through tenant route overri
         require __DIR__.'/../../routes/web/admin/settings.php';
     });
     app('router')->getRoutes()->refreshNameLookups();
-    Gate::before(fn () => true);
+    app(PermissionRegistrar::class)->registerPermissions(Gate::getFacadeRoot());
+    Permission::findOrCreate('settings.view', 'web');
+    $update = Permission::findOrCreate('settings.update', 'web');
     $user = FakeUser::query()->create(['email' => 'tenant-admin@example.test', 'first_name' => 'Tenant', 'last_name' => 'Admin', 'password' => 'secret']);
+    $user->givePermissionTo($update);
+    app(SettingsRepository::class)->set('auth', 'github_client_secret', 'existing-tenant-test-secret', 'text', false);
+
     $this->actingAs($user)->get(route('tenant.core-panel.settings.index'), ['X-Inertia' => 'true'])
         ->assertOk()->assertJsonPath('props.mailTestRecipient', $user->email)
+        ->assertDontSee('existing-tenant-test-secret')
         ->assertJsonStructure(['props' => ['mailServerSettings', 'notificationSettings', 'notificationDeliveries']]);
     $this->put(route('tenant.core-panel.settings.mail-server.update'), [
         'host' => 'smtp.example.test', 'port' => 587, 'encryption' => 'starttls', 'username' => '',

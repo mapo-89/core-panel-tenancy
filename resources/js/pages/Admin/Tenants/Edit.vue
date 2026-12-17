@@ -26,6 +26,7 @@ type TenantManagementRecord = {
 
 defineProps<{
     tenant: TenantManagementRecord
+    returnUrl: string
 }>()
 </script>
 
@@ -36,6 +37,6 @@ defineProps<{
     >
         <Head :title="$t('page-tenants.edit_title')" />
 
-        <TenantForm :tenant="tenant" />
+        <TenantForm :tenant="tenant" :return-url="returnUrl" />
     </AppLayout>
 </template>

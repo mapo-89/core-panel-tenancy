@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace CorePanelTenancy\Http\Controllers;
 
+use CorePanel\Support\Users\UserModelManager;
 use CorePanelTenancy\Domain\Tenancy\Actions\DeleteTenantAction;
 use CorePanelTenancy\Domain\Tenancy\Actions\ProvisionTenantAction;
 use CorePanelTenancy\Domain\Tenancy\Actions\UpdateTenantAction;
@@ -23,30 +24,44 @@ use Inertia\Response;
 
 final class TenantController extends Controller
 {
-    public function __construct(private TenantModelResolver $models) {}
+    public function __construct(
+        private TenantModelResolver $models,
+        private UserModelManager $users,
+    ) {}
 
-    public function index(): RedirectResponse
+    public function index(): RedirectResponse|Response
     {
-        $tenantModel = $this->models->tenantModelClass();
-        Gate::authorize('viewAny', $tenantModel);
+        Gate::authorize('viewAny', $this->models->tenantModelClass());
 
-        return redirect()->route('core-panel.users.index', ['tab' => 'tenants']);
+        if ($this->canViewUserDirectory()) {
+            return redirect()->route('core-panel.users.index', ['tab' => 'tenants']);
+        }
+
+        return Inertia::render('Admin/Tenants/Index', [
+            'tenantRecords' => $this->tenantRecords(),
+        ]);
     }
 
     public function dtApi(): JsonResponse
     {
-        $tenantModel = $this->models->tenantModelClass();
-        Gate::authorize('viewAny', $tenantModel);
+        Gate::authorize('viewAny', $this->models->tenantModelClass());
 
+        return response()->json(['tenants' => $this->tenantRecords()]);
+    }
+
+    /** @return array<int, mixed> */
+    private function tenantRecords(): array
+    {
+        $tenantModel = $this->models->tenantModelClass();
         $tenants = $tenantModel::query()
             ->with('domains')
             ->withCount('domains')
             ->orderBy('id')
-            ->get();
+            ->get()
+            ->filter(static fn (Model $tenant): bool => Gate::allows('view', $tenant))
+            ->values();
 
-        return response()->json([
-            'tenants' => TenantResource::collection($tenants)->resolve(),
-        ]);
+        return TenantResource::collection($tenants)->resolve();
     }
 
     public function store(
@@ -71,8 +86,7 @@ final class TenantController extends Controller
             },
         );
 
-        return redirect()
-            ->route('core-panel.users.index', ['tab' => 'tenants'])
+        return $this->managementRedirect()
             ->with('status', __('core-panel-tenancy::page-tenants.created'));
     }
 
@@ -83,6 +97,7 @@ final class TenantController extends Controller
 
         return Inertia::render('Admin/Tenants/Edit', [
             'tenant' => (new TenantResource($record->load('domains')->loadCount('domains')))->resolve(),
+            'returnUrl' => route($this->managementRoute(), absolute: false),
         ]);
     }
 
@@ -117,8 +132,7 @@ final class TenantController extends Controller
             ]);
         }
 
-        return redirect()
-            ->route('core-panel.users.index', ['tab' => 'tenants'])
+        return $this->managementRedirect()
             ->with('status', __('core-panel-tenancy::page-tenants.updated'));
     }
 
@@ -129,9 +143,27 @@ final class TenantController extends Controller
 
         $action->execute($record);
 
-        return redirect()
-            ->route('core-panel.users.index', ['tab' => 'tenants'])
+        return $this->managementRedirect()
             ->with('status', __('core-panel-tenancy::page-tenants.deleted'));
+    }
+
+    private function managementRedirect(): RedirectResponse
+    {
+        return to_route($this->managementRoute());
+    }
+
+    private function managementRoute(): string
+    {
+        if (Gate::allows('viewAny', $this->models->tenantModelClass())) {
+            return 'tenants.index';
+        }
+
+        return $this->canViewUserDirectory() ? 'core-panel.users.index' : 'core-panel.dashboard';
+    }
+
+    private function canViewUserDirectory(): bool
+    {
+        return Gate::allows('users.view') && Gate::allows('viewAny', $this->users->modelClass());
     }
 
     private function findTenantOrFail(string $tenant): object

@@ -36,7 +36,7 @@ final class SettingsController extends Controller
 
     public function index(Request $request): Response
     {
-        abort_unless($request->user()?->can('settings.view') ?? false, 403);
+        abort_unless($request->user()?->canAny(['settings.view', 'settings.update']) ?? false, 403);
 
         return Inertia::render('Settings/Index', [
             'apiTokenManager' => $this->apiTokenManagerPayload($request),
@@ -51,7 +51,8 @@ final class SettingsController extends Controller
 
     public function update(UpdateSettingsRequest $request, string $group): HttpResponse
     {
-        abort_unless($request->user()?->can('settings.update') ?? false, 403);
+        $actor = $request->user();
+        abort_if($actor === null || ! $actor->can('settings.update'), 403);
 
         $definition = SettingsSchema::group($group);
         abort_if($definition === null, 404);
@@ -59,6 +60,7 @@ final class SettingsController extends Controller
         $payload = $this->groupPayloadFromValues(
             $group,
             (array) $request->validated('values', []),
+            $actor->can('settings.view'),
         );
 
         $previousInstallButton = $group === 'general' && isset($payload['pwa_install_button'])
@@ -135,23 +137,26 @@ final class SettingsController extends Controller
      */
     private function groupsPayload(Request $request): array
     {
+        $canViewSecrets = $request->user()?->can('settings.view') ?? false;
         $groups = collect(SettingsSchema::definitions())
-            ->map(function (array $definition, string $group): array {
+            ->map(function (array $definition, string $group) use ($canViewSecrets): array {
                 $storedValues = $this->getSettingsGroup->execute($group);
 
                 return [
                     'description' => (string) $definition['description'],
                     'fields' => collect((array) $definition['fields'])
-                        ->map(function (array $field, string $key) use ($storedValues): array {
+                        ->map(function (array $field, string $key) use ($storedValues, $canViewSecrets): array {
+                            $hideSecret = ($field['is_secret'] ?? false) && ! $canViewSecrets;
+
                             return [
-                                'help' => $field['help'] ?? null,
+                                'help' => $hideSecret ? __('core-panel::settings.help.keep_existing_secret') : ($field['help'] ?? null),
                                 'isLocalized' => $field['is_localized'],
                                 'isPublic' => $field['is_public'],
                                 'key' => $key,
                                 'label' => (string) $field['label'],
                                 'options' => $field['options'] ?? [],
                                 'type' => $field['type'],
-                                'value' => $storedValues[$key] ?? $field['default'] ?? null,
+                                'value' => $hideSecret ? null : ($storedValues[$key] ?? $field['default'] ?? null),
                             ];
                         })
                         ->values()
@@ -206,7 +211,7 @@ final class SettingsController extends Controller
      * @param  array<string, mixed>  $values
      * @return array<string, array{is_localized: bool, is_public: bool, type: string, value: mixed}>
      */
-    private function groupPayloadFromValues(string $group, array $values): array
+    private function groupPayloadFromValues(string $group, array $values, bool $canViewSecrets = true): array
     {
         $definition = SettingsSchema::group($group);
         abort_if($definition === null, 404);
@@ -219,6 +224,10 @@ final class SettingsController extends Controller
             }
 
             $value = data_get($values, "{$key}.value");
+
+            if (($field['is_secret'] ?? false) && ! $canViewSecrets && blank($value)) {
+                continue;
+            }
 
             if ($group === 'general' && $key === 'app_subtitle' && $value === null) {
                 $value = '';

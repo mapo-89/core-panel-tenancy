@@ -56,8 +56,8 @@ const props = defineProps<{
         }
         routes: {
             destroy: string
-            download: string
-            downloadSql?: string
+            download: string | null
+            downloadSql?: string | null
             emergencyKit?: string
             import?: string
             restore?: string

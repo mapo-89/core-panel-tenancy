@@ -15,6 +15,7 @@ use CorePanel\Support\Migrations\MigrationPathResolver;
 use CorePanel\Support\Notifications\PendingNotificationRecovery;
 use CorePanel\Support\Settings\BrandingChanged;
 use CorePanel\Support\Settings\SettingsIndexRoute;
+use CorePanel\Support\UserGroups\UserGroupWorkspaceRoute;
 use CorePanelTenancy\Console\ConvertMySqlDatetimesCommand;
 use CorePanelTenancy\Console\ConvertTimestampsToTimestamptzCommand;
 use CorePanelTenancy\Console\InstallTenancyCommand;
@@ -36,10 +37,13 @@ use CorePanelTenancy\Support\Settings\TenantAwareSettingsLogoUrlGenerator;
 use CorePanelTenancy\Support\Settings\TenantSettingsIndexRoute;
 use CorePanelTenancy\Support\Tenancy\CentralBrandingCache;
 use CorePanelTenancy\Support\Tenancy\TenantSwitcher;
+use CorePanelTenancy\Support\Tenancy\TenantUserGroupWorkspaceRoute;
+use CorePanelTenancy\Support\TenantModelResolver;
 use CorePanelTenancy\Support\TenantProvisioningTracker;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Inertia\Inertia;
 use RecursiveDirectoryIterator;
@@ -61,6 +65,7 @@ final class CorePanelTenancyServiceProvider extends ServiceProvider
         $this->app->scoped(TenantProvisioningTracker::class);
         $this->app->bind(PendingNotificationRecovery::class, TenantPendingNotificationRecovery::class);
         $this->app->bind(SettingsIndexRoute::class, TenantSettingsIndexRoute::class);
+        $this->app->bind(UserGroupWorkspaceRoute::class, TenantUserGroupWorkspaceRoute::class);
         $this->app->bind(SystemUpdateSettingsAccess::class, CentralSystemUpdateSettingsAccess::class);
         $this->app->bind(SettingsLogoUrlGenerator::class, TenantAwareSettingsLogoUrlGenerator::class);
         $this->app->bind(PresenceCacheKeyResolver::class, TenantAwarePresenceCacheKeyResolver::class);
@@ -198,6 +203,11 @@ final class CorePanelTenancyServiceProvider extends ServiceProvider
         $coreAccess['route_permissions'] = array_merge(
             (array) ($coreAccess['route_permissions'] ?? []),
             (array) ($tenancyAccess['route_permissions'] ?? []),
+        );
+
+        $coreAccess['route_name_prefix_aliases'] = array_replace(
+            (array) ($tenancyAccess['route_name_prefix_aliases'] ?? []),
+            (array) ($coreAccess['route_name_prefix_aliases'] ?? []),
         );
 
         $coreAccess['custom_permissions'] = array_values(array_unique(array_merge(
@@ -424,10 +434,24 @@ final class CorePanelTenancyServiceProvider extends ServiceProvider
 
     private function shareTenancyContext(): void
     {
-        Inertia::share('tenancy', static fn (): array => [
-            'isCentral' => ! tenancy()->initialized,
-            'isTenant' => tenancy()->initialized,
-        ]);
+        Inertia::share('tenancy', static function (): array {
+            $isCentral = ! tenancy()->initialized;
+
+            return [
+                'isCentral' => $isCentral,
+                'isTenant' => ! $isCentral,
+                'managementUrl' => self::tenantManagementUrl(),
+            ];
+        });
+    }
+
+    private static function tenantManagementUrl(): ?string
+    {
+        return ! tenancy()->initialized
+            && Route::has('tenants.index')
+            && Gate::allows('viewAny', app(TenantModelResolver::class)->tenantModelClass())
+                ? route('tenants.index', absolute: false)
+                : null;
     }
 
     private function shareNavigation(): void
@@ -436,6 +460,19 @@ final class CorePanelTenancyServiceProvider extends ServiceProvider
             'navigation.tenant_switcher',
             static fn (): ?array => app(TenantSwitcher::class)->forRequest(request()),
         );
+
+        Inertia::share('adminNavigation', static function (): array {
+            $managementUrl = self::tenantManagementUrl();
+
+            return [
+                'administrationPermissions' => tenancy()->initialized ? ['horizon.view'] : null,
+                'userMenuLinks' => $managementUrl === null ? [] : [[
+                    'href' => $managementUrl,
+                    'iconName' => 'building',
+                    'labelKey' => 'page-tenants.page_title',
+                ]],
+            ];
+        });
     }
 
     /**
