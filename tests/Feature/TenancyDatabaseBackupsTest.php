@@ -354,6 +354,25 @@ it('creates its own large backup sets without applying the upload limit during r
         ->and($service->list()->sole()->name)->toBe($backup->name);
 });
 
+it('cleans up temporary backup files when archive decryption fails', function (): void {
+    $source = $this->backupPath.'/wrong-key.zip';
+    $encrypted = $source.'.enc';
+    $zip = new ZipArchive;
+    $zip->open($source, ZipArchive::CREATE);
+    $zip->addFromString('manifest.json', '{}');
+    $zip->close();
+
+    app(DatabaseBackupEncryptor::class)->encryptFile($source, $encrypted, bin2hex(random_bytes(16)));
+    File::delete($source);
+
+    $temporaryFiles = File::glob(storage_path('framework/cache/database-backup-set-*'));
+
+    expect(fn (): mixed => app(TenancyDatabaseBackupService::class)->extractArchive(basename($encrypted)))
+        ->toThrow(RuntimeException::class)
+        ->and(File::glob(storage_path('framework/cache/database-backup-set-*')))->toBe($temporaryFiles)
+        ->and(File::exists($encrypted))->toBeTrue();
+});
+
 it('rejects oversized manifests without leaving decrypted files behind', function (bool $encrypted): void {
     $path = $this->backupPath.'/large-manifest.zip';
     $zip = new ZipArchive;

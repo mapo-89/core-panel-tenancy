@@ -180,16 +180,16 @@ final class TenancyDatabaseBackupService
         $temporaryArchivePath = null;
         $directory = storage_path('framework/cache/database-backup-set-'.bin2hex(random_bytes(8)));
 
-        File::ensureDirectoryExists($directory);
-
-        if ($this->encryptor->isEncrypted($path)) {
-            $temporaryArchivePath = storage_path('framework/cache/database-backup-set-'.bin2hex(random_bytes(8)).'.zip');
-            File::ensureDirectoryExists(dirname($temporaryArchivePath));
-            $this->encryptor->decryptFileWithCodes($path, $temporaryArchivePath, $this->coreSettings->encryptionCodes());
-            $workingPath = $temporaryArchivePath;
-        }
-
         try {
+            File::ensureDirectoryExists($directory);
+
+            if ($this->encryptor->isEncrypted($path)) {
+                $temporaryArchivePath = storage_path('framework/cache/database-backup-set-'.bin2hex(random_bytes(8)).'.zip');
+                File::ensureDirectoryExists(dirname($temporaryArchivePath));
+                $this->encryptor->decryptFileWithCodes($path, $temporaryArchivePath, $this->coreSettings->encryptionCodes());
+                $workingPath = $temporaryArchivePath;
+            }
+
             $zip = new ZipArchive;
             $result = $zip->open($workingPath);
 
